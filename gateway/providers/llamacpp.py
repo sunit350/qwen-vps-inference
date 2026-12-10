@@ -1,7 +1,6 @@
 import os
-import time
 import uuid
-
+import time
 import httpx
 
 from gateway.schemas import (
@@ -18,6 +17,80 @@ class LlamaCppProvider:
             "LLAMA_URL",
             "http://127.0.0.1:8080",
         )
+
+    async def count_input_tokens(
+        self,
+        request: InferenceRequest,
+        ) -> int:
+
+            template_payload = {
+                "model": request.model,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": request.prompt,
+                    }
+                ],
+                "chat_template_kwargs": {
+                    "enable_thinking": False,
+                },
+                "add_generation_prompt": True,
+            }
+
+            async with httpx.AsyncClient(
+                timeout=300.0
+            ) as client:
+
+                template_response = await client.post(
+                    f"{self.base_url}/apply-template",
+                    json=template_payload,
+                )
+
+                template_response.raise_for_status()
+
+                template_data = template_response.json()
+
+                formatted_prompt = template_data.get("prompt")
+
+                if (
+                    not isinstance(formatted_prompt, str)
+                    or not formatted_prompt
+                ):
+                    raise ValueError(
+                        "Invalid chat template response"
+                    )
+
+                tokenize_payload = {
+                    "model": request.model,
+                    "content": formatted_prompt,
+                    "add_special": True,
+                    "parse_special": True,
+                }
+
+                tokenize_response = await client.post(
+                    f"{self.base_url}/tokenize",
+                    json=tokenize_payload,
+                )
+
+                tokenize_response.raise_for_status()
+
+                tokenize_data = tokenize_response.json()
+
+                tokens = tokenize_data.get("tokens")
+
+                if (
+                    not isinstance(tokens, list)
+                    or not tokens
+                    or any(
+                        type(token) is not int or token < 0
+                        for token in tokens
+                    )
+                ):
+                    raise ValueError(
+                        "Invalid tokenization response"
+                    )
+
+                return len(tokens)
 
     async def generate(
         self,

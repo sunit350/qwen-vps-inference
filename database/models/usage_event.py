@@ -12,7 +12,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Enum as SQLEnum,
-    Uuid,
+    Uuid,CheckConstraint,
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -31,6 +31,23 @@ class UsageEvent(Base):
     __tablename__ = "usage_events"
 
     __table_args__ = (
+        CheckConstraint(
+            "reserved_input_tokens >= 0",
+            name="ck_usage_reserved_input_tokens",
+        ),
+        CheckConstraint(
+            "reserved_output_tokens >= 0",
+            name="ck_usage_reserved_output_tokens",
+        ),
+        CheckConstraint(
+            "reserved_total_tokens >= 0",
+            name="ck_usage_reserved_total_tokens",
+        ),
+        CheckConstraint(
+            "reserved_total_tokens = "
+            "reserved_input_tokens + reserved_output_tokens",
+            name="ck_usage_reservation_total",
+        ),
         Index(
             "ix_usage_user_started",
             "user_id",
@@ -81,6 +98,28 @@ class UsageEvent(Base):
         default=dict,
         nullable=False,
     )
+
+    reserved_input_tokens: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default="0",
+        nullable=False,
+    )
+
+    reserved_output_tokens: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default="0",
+        nullable=False,
+    )
+
+    reserved_total_tokens: Mapped[int] = mapped_column(
+        Integer,
+        default=0,
+        server_default="0",
+        nullable=False,
+    )
+
 
     input_tokens: Mapped[int | None] = mapped_column(
         Integer,

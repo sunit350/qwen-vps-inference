@@ -8,9 +8,12 @@ from database.models import (
 )
 from datetime import datetime, timezone
 
-from sqlalchemy import select, func
+from sqlalchemy import select, func, case
 
-from database.models.usage_event import UsageEvent
+from database.models.usage_event import (
+    UsageEvent,
+    RequestStatus,
+)
 from gateway.auth.inference_auth import AuthContext
 from gateway.schemas import InferenceRequest
 
@@ -153,4 +156,88 @@ def validate_request_quotas(
         raise HTTPException(
             status_code=429,
             detail="Monthly request quota exceeded",
+        )
+def get_consumed_tokens(
+    db: Session,
+    user_id,
+    period_start: datetime,
+) -> int:
+
+    charged_tokens = case(
+        (
+            (UsageEvent.status == RequestStatus.SUCCESS)
+            & (UsageEvent.total_tokens.is_not(None))
+            & (UsageEvent.total_tokens >= 0),
+            UsageEvent.total_tokens,
+        ),
+        else_=UsageEvent.reserved_total_tokens,
+    )
+
+    consumed = db.scalar(
+        select(
+            func.coalesce(
+                func.sum(charged_tokens),
+                0,
+            )
+        )
+        .where(
+            UsageEvent.user_id == user_id,
+            UsageEvent.started_at >= period_start,
+        )
+    )
+
+    return int(consumed or 0)
+
+def validate_token_quotas(
+    db: Session,
+    user_id,
+    limits: UserLimit,
+    reserved_total_tokens: int,
+    admitted_at: datetime,
+) -> None:
+
+    if reserved_total_tokens <= 0:
+        raise ValueError(
+            "Token reservation must be positive"
+        )
+
+    now = admitted_at.astimezone(timezone.utc)
+
+    day_start = now.replace(
+        hour=0,
+        minute=0,
+        second=0,
+        microsecond=0,
+    )
+
+    month_start = day_start.replace(day=1)
+
+    daily_tokens = get_consumed_tokens(
+        db=db,
+        user_id=user_id,
+        period_start=day_start,
+    )
+
+    if (
+        daily_tokens + reserved_total_tokens
+        > limits.daily_token_limit
+    ):
+        raise HTTPException(
+            status_code=429,
+            detail="Daily token quota exceeded",
+        )
+
+    monthly_tokens = get_consumed_tokens(
+        db=db,
+        user_id=user_id,
+        period_start=month_start,
+    )
+
+    if (
+        monthly_tokens + reserved_total_tokens
+        > limits.monthly_token_limit
+    ):
+        raise HTTPException(
+            status_code=429,
+            detail="Monthly token quota exceeded",
         )

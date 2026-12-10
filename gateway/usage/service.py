@@ -2,7 +2,11 @@ import uuid
 from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
+import logging
 
+from sqlalchemy import select
+
+from database.models import User
 from database.models.usage_event import (
     UsageEvent,
     RequestStatus,
@@ -13,6 +17,7 @@ from gateway.schemas import (
     InferenceResponse,
 )
 
+logger = logging.getLogger(__name__)
 
 def start_usage_event(
     db: Session,
@@ -20,6 +25,8 @@ def start_usage_event(
     api_key_id: uuid.UUID | None,
     request: InferenceRequest,
     admitted_at: datetime,
+    reserved_input_tokens: int,
+    reserved_output_tokens: int,
 ) -> uuid.UUID:
 
     request_id = uuid.uuid4()
@@ -32,6 +39,12 @@ def start_usage_event(
         model=request.model,
         parameters=request.parameters.model_dump(
             mode="json"
+        ),
+        reserved_input_tokens=reserved_input_tokens,
+        reserved_output_tokens=reserved_output_tokens,
+        reserved_total_tokens=(
+            reserved_input_tokens +
+            reserved_output_tokens
         ),
         status=RequestStatus.RUNNING,
         started_at=admitted_at,
@@ -47,42 +60,136 @@ def start_usage_event(
 
     return request_id
 
+def is_valid_token_usage(usage) -> bool:
+
+    values = (
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.total_tokens,
+    )
+
+    if any(
+        type(value) is not int or value < 0
+        for value in values
+    ):
+        return False
+
+    return (
+        usage.input_tokens > 0
+        and usage.total_tokens
+        == usage.input_tokens + usage.output_tokens
+    )
+
+def lock_usage_event(
+    db: Session,
+    request_id: uuid.UUID,
+) -> UsageEvent:
+
+    user_id = db.scalar(
+        select(UsageEvent.user_id)
+        .where(
+            UsageEvent.request_id == request_id
+        )
+    )
+
+    if user_id is None:
+        raise RuntimeError("Usage event not found")
+
+    user = db.scalar(
+        select(User)
+        .where(User.id == user_id)
+        .with_for_update()
+    )
+
+    if user is None:
+        raise RuntimeError("Usage event owner not found")
+
+    event = db.scalar(
+        select(UsageEvent)
+        .where(
+            UsageEvent.request_id == request_id
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+
+    if event is None:
+        raise RuntimeError("Usage event not found")
+
+    return event
+
 def complete_usage_event(
     db: Session,
     request_id: uuid.UUID,
     response: InferenceResponse,
 ) -> None:
 
-    event = db.get(UsageEvent, request_id)
-
-    if event is None:
-        raise RuntimeError("Usage event not found")
-
-    event.input_tokens = response.usage.input_tokens
-    event.output_tokens = response.usage.output_tokens
-    event.total_tokens = response.usage.total_tokens
-
-    event.total_latency_ms = (
-        response.metrics.total_latency_ms
-    )
-
-    event.tokens_per_second = (
-        response.metrics.tokens_per_second
-    )
-
-    event.time_to_first_token_ms = (
-        response.metrics.time_to_first_token_ms
-    )
-
-    event.model_load_time_ms = (
-        response.metrics.model_load_time_ms
-    )
-
-    event.status = RequestStatus.SUCCESS
-    event.http_status = 200
-    event.completed_at = datetime.now(timezone.utc)
-
     try:
+        event = lock_usage_event(
+            db=db,
+            request_id=request_id,
+        )
+
+        if event.status != RequestStatus.RUNNING:
+            db.rollback()
+            return
+
+        usage = response.usage
+
+        if is_valid_token_usage(usage):
+
+            event.input_tokens = usage.input_tokens
+            event.output_tokens = usage.output_tokens
+            event.total_tokens = usage.total_tokens
+
+            if (
+                usage.input_tokens
+                > event.reserved_input_tokens
+                or usage.output_tokens
+                > event.reserved_output_tokens
+                or usage.total_tokens
+                > event.reserved_total_tokens
+            ):
+                logger.error(
+                    "Token reservation exceeded: "
+                    "request_id=%s reserved=%s actual=%s",
+                    request_id,
+                    event.reserved_total_tokens,
+                    usage.total_tokens,
+                )
+
+        else:
+
+            event.input_tokens = None
+            event.output_tokens = None
+            event.total_tokens = None
+
+            logger.warning(
+                "Invalid or missing token usage: "
+                "request_id=%s",
+                request_id,
+            )
+
+        event.total_latency_ms = (
+            response.metrics.total_latency_ms
+        )
+
+        event.tokens_per_second = (
+            response.metrics.tokens_per_second
+        )
+
+        event.time_to_first_token_ms = (
+            response.metrics.time_to_first_token_ms
+        )
+
+        event.model_load_time_ms = (
+            response.metrics.model_load_time_ms
+        )
+
+        event.status = RequestStatus.SUCCESS
+        event.http_status = 200
+        event.completed_at = datetime.now(timezone.utc)
+
         db.commit()
 
     except Exception:
@@ -98,18 +205,23 @@ def fail_usage_event(
     total_latency_ms: float | None = None,
 ) -> None:
 
-    event = db.get(UsageEvent, request_id)
-
-    if event is None:
-        raise RuntimeError("Usage event not found")
-
-    event.status = RequestStatus.FAILED
-    event.http_status = http_status
-    event.error_code = error_code
-    event.total_latency_ms = total_latency_ms
-    event.completed_at = datetime.now(timezone.utc)
-
     try:
+
+        event = lock_usage_event(
+            db=db,
+            request_id=request_id,
+        )
+
+        if event.status != RequestStatus.RUNNING:
+            db.rollback()
+            return
+
+        event.status = RequestStatus.FAILED
+        event.http_status = http_status
+        event.error_code = error_code
+        event.total_latency_ms = total_latency_ms
+        event.completed_at = datetime.now(timezone.utc)
+
         db.commit()
 
     except Exception:

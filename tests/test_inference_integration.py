@@ -44,7 +44,8 @@ def inference_payload(
 
 @pytest.fixture
 def mocked_provider(monkeypatch):
-
+    async def mock_count_input_tokens(request):
+        return 20
     async def mock_generate(request):
 
         await asyncio.sleep(0.05)
@@ -70,6 +71,11 @@ def mocked_provider(monkeypatch):
         local_provider,
         "generate",
         mock_generate,
+    )
+    monkeypatch.setattr(
+        local_provider,
+        "count_input_tokens",
+        mock_count_input_tokens,
     )
 
 
@@ -466,3 +472,491 @@ def test_shared_admission_timestamp(
     assert event is not None
     assert event.started_at == captured["admitted_at"]
     assert event.started_at.tzinfo is not None
+def test_token_reservation_recorded(
+    authenticated_user,
+    approved_user,
+    integration_db,
+    mocked_provider,
+):
+    response = authenticated_user.post(
+        "/v1/inference",
+        json=inference_payload(max_tokens=128),
+    )
+
+    assert response.status_code == 200
+
+    events = get_usage_events(
+        integration_db,
+        approved_user,
+    )
+
+    assert len(events) == 1
+
+    event = events[0]
+
+    assert event.reserved_input_tokens == 20
+    assert event.reserved_output_tokens == 128
+    assert event.reserved_total_tokens == 148
+    assert event.total_tokens == 50
+    assert event.status == RequestStatus.SUCCESS
+def test_daily_token_quota_exceeded(
+    authenticated_user,
+    approved_user,
+    admin_client,
+    integration_db,
+    mocked_provider,
+):
+    update_limits(
+        admin_client,
+        approved_user,
+        daily_token_limit=147,
+        monthly_token_limit=10000,
+    )
+
+    response = authenticated_user.post(
+        "/v1/inference",
+        json=inference_payload(max_tokens=128),
+    )
+
+    assert response.status_code == 429
+    assert "daily token" in (
+        response.json()["detail"].lower()
+    )
+
+    assert len(
+        get_usage_events(
+            integration_db,
+            approved_user,
+        )
+    ) == 0
+def test_monthly_token_quota_exceeded(
+    authenticated_user,
+    approved_user,
+    admin_client,
+    integration_db,
+    mocked_provider,
+):
+    update_limits(
+        admin_client,
+        approved_user,
+        daily_token_limit=10000,
+        monthly_token_limit=147,
+    )
+
+    response = authenticated_user.post(
+        "/v1/inference",
+        json=inference_payload(max_tokens=128),
+    )
+
+    assert response.status_code == 429
+    assert "monthly token" in (
+        response.json()["detail"].lower()
+    )
+
+    assert len(
+        get_usage_events(
+            integration_db,
+            approved_user,
+        )
+    ) == 0
+def test_exact_token_quota_boundary(
+    authenticated_user,
+    approved_user,
+    admin_client,
+    mocked_provider,
+):
+    update_limits(
+        admin_client,
+        approved_user,
+        daily_token_limit=148,
+        monthly_token_limit=148,
+    )
+
+    response = authenticated_user.post(
+        "/v1/inference",
+        json=inference_payload(max_tokens=128),
+    )
+
+    assert response.status_code == 200
+def test_unused_token_reservation_released(
+    authenticated_user,
+    approved_user,
+    admin_client,
+    integration_db,
+    mocked_provider,
+):
+    update_limits(
+        admin_client,
+        approved_user,
+        daily_token_limit=198,
+        monthly_token_limit=10000,
+    )
+
+    payload = inference_payload(max_tokens=128)
+
+    first = authenticated_user.post(
+        "/v1/inference",
+        json=payload,
+    )
+
+    assert first.status_code == 200
+
+    second = authenticated_user.post(
+        "/v1/inference",
+        json=payload,
+    )
+
+    assert second.status_code == 200
+
+    third = authenticated_user.post(
+        "/v1/inference",
+        json=payload,
+    )
+
+    assert third.status_code == 429
+
+    events = get_usage_events(
+        integration_db,
+        approved_user,
+    )
+
+    assert len(events) == 2
+
+    assert sum(
+        event.total_tokens for event in events
+    ) == 100
+def test_atomic_concurrent_token_quota(
+    authenticated_user,
+    approved_user,
+    admin_client,
+    integration_db,
+    mocked_provider,
+    monkeypatch,
+):
+    update_limits(
+        admin_client,
+        approved_user,
+        daily_token_limit=148,
+        monthly_token_limit=10000,
+    )
+
+    cookies = dict(authenticated_user.cookies)
+
+    barrier = Barrier(2, timeout=10)
+
+    original_generate = local_provider.generate
+
+    async def delayed_generate(request):
+        await asyncio.sleep(0.5)
+        return await original_generate(request)
+
+    monkeypatch.setattr(
+        local_provider,
+        "generate",
+        delayed_generate,
+    )
+
+    def send_request():
+        with TestClient(app) as client:
+            client.cookies.update(cookies)
+
+            barrier.wait()
+
+            response = client.post(
+                "/v1/inference",
+                json=inference_payload(max_tokens=128),
+            )
+
+            return response.status_code
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [
+            executor.submit(send_request)
+            for _ in range(2)
+        ]
+
+        statuses = [
+            future.result(timeout=30)
+            for future in futures
+        ]
+
+    assert sorted(statuses) == [200, 429]
+
+    events = get_usage_events(
+        integration_db,
+        approved_user,
+    )
+
+    assert len(events) == 1
+    assert events[0].reserved_total_tokens == 148
+    assert events[0].total_tokens == 50
+def test_failed_inference_retains_reservation(
+    authenticated_user,
+    approved_user,
+    admin_client,
+    integration_db,
+    mocked_provider,
+    monkeypatch,
+):
+    update_limits(
+        admin_client,
+        approved_user,
+        daily_token_limit=148,
+        monthly_token_limit=10000,
+    )
+
+    async def failed_generate(request):
+        raise httpx.ConnectError("Mock backend failure")
+
+    monkeypatch.setattr(
+        local_provider,
+        "generate",
+        failed_generate,
+    )
+
+    payload = inference_payload(max_tokens=128)
+
+    first = authenticated_user.post(
+        "/v1/inference",
+        json=payload,
+    )
+
+    assert first.status_code == 502
+
+    second = authenticated_user.post(
+        "/v1/inference",
+        json=payload,
+    )
+
+    assert second.status_code == 429
+
+    events = get_usage_events(
+        integration_db,
+        approved_user,
+    )
+
+    assert len(events) == 1
+
+    event = events[0]
+
+    assert event.status == RequestStatus.FAILED
+    assert event.reserved_total_tokens == 148
+    assert event.total_tokens is None
+@pytest.mark.parametrize(
+    "invalid_usage",
+    [
+        TokenUsage(
+            input_tokens=None,
+            output_tokens=None,
+            total_tokens=None,
+        ),
+        TokenUsage(
+            input_tokens=20,
+            output_tokens=30,
+            total_tokens=10,
+        ),
+        TokenUsage(
+            input_tokens=-1,
+            output_tokens=30,
+            total_tokens=29,
+        ),
+        TokenUsage(
+            input_tokens=0,
+            output_tokens=0,
+            total_tokens=0,
+        ),
+    ],
+)
+def test_invalid_usage_retains_reservation(
+    authenticated_user,
+    approved_user,
+    admin_client,
+    integration_db,
+    mocked_provider,
+    monkeypatch,
+    invalid_usage,
+):
+    update_limits(
+        admin_client,
+        approved_user,
+        daily_token_limit=148,
+        monthly_token_limit=10000,
+    )
+
+    original_generate = local_provider.generate
+
+    async def invalid_generate(request):
+        response = await original_generate(request)
+
+        return response.model_copy(
+            update={"usage": invalid_usage}
+        )
+
+    monkeypatch.setattr(
+        local_provider,
+        "generate",
+        invalid_generate,
+    )
+
+    payload = inference_payload(max_tokens=128)
+
+    first = authenticated_user.post(
+        "/v1/inference",
+        json=payload,
+    )
+
+    assert first.status_code == 200
+
+    second = authenticated_user.post(
+        "/v1/inference",
+        json=payload,
+    )
+
+    assert second.status_code == 429
+
+    events = get_usage_events(
+        integration_db,
+        approved_user,
+    )
+
+    assert len(events) == 1
+
+    event = events[0]
+
+    assert event.status == RequestStatus.SUCCESS
+    assert event.reserved_total_tokens == 148
+    assert event.input_tokens is None
+    assert event.output_tokens is None
+    assert event.total_tokens is None
+def test_token_overconsumption_recorded(
+    authenticated_user,
+    approved_user,
+    admin_client,
+    integration_db,
+    mocked_provider,
+    monkeypatch,
+):
+    update_limits(
+        admin_client,
+        approved_user,
+        daily_token_limit=298,
+        monthly_token_limit=10000,
+    )
+
+    original_generate = local_provider.generate
+
+    async def excessive_generate(request):
+        response = await original_generate(request)
+
+        return response.model_copy(
+            update={
+                "usage": TokenUsage(
+                    input_tokens=20,
+                    output_tokens=140,
+                    total_tokens=160,
+                )
+            }
+        )
+
+    monkeypatch.setattr(
+        local_provider,
+        "generate",
+        excessive_generate,
+    )
+
+    payload = inference_payload(max_tokens=128)
+
+    first = authenticated_user.post(
+        "/v1/inference",
+        json=payload,
+    )
+
+    assert first.status_code == 200
+
+    second = authenticated_user.post(
+        "/v1/inference",
+        json=payload,
+    )
+
+    assert second.status_code == 429
+
+    events = get_usage_events(
+        integration_db,
+        approved_user,
+    )
+
+    assert len(events) == 1
+    assert events[0].reserved_total_tokens == 148
+    assert events[0].total_tokens == 160
+def test_context_window_exceeded(
+    authenticated_user,
+    approved_user,
+    integration_db,
+    mocked_provider,
+    monkeypatch,
+):
+    async def large_prompt(request):
+        return 2000
+
+    monkeypatch.setattr(
+        local_provider,
+        "count_input_tokens",
+        large_prompt,
+    )
+
+    response = authenticated_user.post(
+        "/v1/inference",
+        json=inference_payload(max_tokens=128),
+    )
+
+    assert response.status_code == 400
+
+    assert "context" in (
+        response.json()["detail"].lower()
+    )
+
+    assert len(
+        get_usage_events(
+            integration_db,
+            approved_user,
+        )
+    ) == 0
+@pytest.mark.parametrize(
+    "error,expected_status",
+    [
+        (httpx.ConnectError("Backend unavailable"), 502),
+        (httpx.ReadTimeout("Backend timeout"), 504),
+        (ValueError("Invalid tokenization response"), 502),
+    ],
+)
+def test_tokenization_failure(
+    authenticated_user,
+    approved_user,
+    integration_db,
+    mocked_provider,
+    monkeypatch,
+    error,
+    expected_status,
+):
+    async def failed_tokenization(request):
+        raise error
+
+    monkeypatch.setattr(
+        local_provider,
+        "count_input_tokens",
+        failed_tokenization,
+    )
+
+    response = authenticated_user.post(
+        "/v1/inference",
+        json=inference_payload(max_tokens=128),
+    )
+
+    assert response.status_code == expected_status
+
+    assert len(
+        get_usage_events(
+            integration_db,
+            approved_user,
+        )
+    ) == 0

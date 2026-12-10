@@ -17,9 +17,10 @@ from gateway.schemas import (
     InferenceResponse,
 )
 from gateway.quotas.service import (
-    validate_inference_permissions,
     lock_user_quota,
+    validate_inference_permissions,
     validate_request_quotas,
+    validate_token_quotas,
 )
 from gateway.providers.llamacpp import LlamaCppProvider
 
@@ -34,8 +35,30 @@ logger = logging.getLogger(__name__)
 
 local_provider = LlamaCppProvider()
 
+def check_permissions(
+    auth: AuthContext,
+    request: InferenceRequest,
+) -> None:
 
-def record_start(auth, request):
+    with SessionLocal() as db:
+        validate_inference_permissions(
+            db=db,
+            auth=auth,
+            request=request,
+        )
+
+
+def record_start(
+    auth: AuthContext,
+    request: InferenceRequest,
+    input_tokens: int,
+):
+
+    output_tokens = request.parameters.max_tokens
+
+    reserved_total_tokens = (
+        input_tokens + output_tokens
+    )
 
     with SessionLocal() as db:
 
@@ -60,12 +83,22 @@ def record_start(auth, request):
                 admitted_at=admitted_at,
             )
 
+            validate_token_quotas(
+                db=db,
+                user_id=auth.user_id,
+                limits=limits,
+                reserved_total_tokens=reserved_total_tokens,
+                admitted_at=admitted_at,
+            )
+
             return start_usage_event(
                 db=db,
                 user_id=auth.user_id,
                 api_key_id=auth.api_key_id,
                 request=request,
                 admitted_at=admitted_at,
+                reserved_input_tokens=input_tokens,
+                reserved_output_tokens=output_tokens,
             )
 
         except Exception:
@@ -104,10 +137,59 @@ async def execute_inference(
     auth: AuthContext,
 ) -> InferenceResponse:
 
+    await run_in_threadpool(
+        check_permissions,
+        auth,
+        request,
+    )
+
+    try:
+        input_tokens = await local_provider.count_input_tokens(
+            request
+        )
+
+    except httpx.TimeoutException:
+        raise HTTPException(
+            status_code=504,
+            detail="Tokenization request timed out",
+        )
+
+    except httpx.HTTPError:
+        raise HTTPException(
+            status_code=502,
+            detail="Tokenization backend unavailable",
+        )
+
+    except Exception:
+        logger.exception("Input token counting failed")
+
+        raise HTTPException(
+            status_code=502,
+            detail="Unable to calculate input tokens",
+        )
+
+    if type(input_tokens) is not int or input_tokens <= 0:
+        raise HTTPException(
+            status_code=502,
+            detail="Invalid input token count",
+        )
+
+    context_limit = 2048
+
+    if (
+        input_tokens + request.parameters.max_tokens
+        > context_limit
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Requested tokens exceed model context limit",
+        )
+
     request_id = await run_in_threadpool(
         record_start,
         auth,
         request,
+        input_tokens,
     )
 
     start_time = time.perf_counter()
