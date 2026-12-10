@@ -34,6 +34,30 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     environment:
-      LLAMA_URL: http://qwen:8080
+      # LLAMA_URL: http://qwen:8080
+      LLAMA_URL: "${LLAMA_URL:-http://qwen:8080}"
+      DATABASE_URL: "postgresql+psycopg://llm_app:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/llm_platform"
+      COOKIE_SECURE: "${COOKIE_SECURE:-true}"
     depends_on:
-      - qwen
+      qwen:
+        condition: service_started
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:16
+    container_name: llm-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: llm_platform
+      POSTGRES_USER: llm_app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U llm_app -d llm_platform" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+volumes:
+  postgres_data:

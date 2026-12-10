@@ -1,0 +1,42 @@
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+class GenerationParameters(BaseModel):
+    temperature: float = Field(default=0.2, ge=0.0, le=2.0)
+    top_p: float = Field(default=1.0, gt=0.0, le=1.0)
+    max_tokens: int = Field(default=256, ge=1, le=2048)
+    seed: int | None = Field(default=None, ge=0)
+
+
+class InferenceRequest(BaseModel):
+    provider: Literal["local"] = "local"
+    model: str = Field(min_length=1)
+    prompt: str = Field(min_length=1, max_length=10000)
+    parameters: GenerationParameters = Field(
+        default_factory=GenerationParameters
+    )
+
+
+class TokenUsage(BaseModel):
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    total_tokens: int | None = None
+
+
+class InferenceMetrics(BaseModel):
+    total_latency_ms: float
+    tokens_per_second: float | None = None
+    time_to_first_token_ms: float | None = None
+    model_load_time_ms: float | None = None
+
+
+class InferenceResponse(BaseModel):
+    request_id: str
+    provider: str
+    model: str
+    answer: str
+    parameters: GenerationParameters
+    usage: TokenUsage
+    metrics: InferenceMetrics
