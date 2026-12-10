@@ -111,9 +111,10 @@ def validate_request_quotas(
     db: Session,
     user_id,
     limits: UserLimit,
+    admitted_at: datetime,
 ) -> None:
 
-    now = datetime.now(timezone.utc)
+    now = admitted_at.astimezone(timezone.utc)
 
     day_start = now.replace(
         hour=0,

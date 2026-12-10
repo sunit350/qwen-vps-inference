@@ -1,0 +1,52 @@
+# Git
+.git
+.gitignore
+
+# Environment variables and credentials
+.env
+.env.*
+!.env.example
+**/*.pem
+**/*.key
+
+# Python virtual environments
+.venv
+venv
+env
+
+# Python caches
+**/__pycache__
+**/*.pyc
+**/*.pyo
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+htmlcov
+
+# LLM model weights
+models/
+**/*.gguf
+**/*.safetensors
+
+# IDE configuration
+.vscode
+.idea
+
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# Logs
+**/*.log
+logs/
+
+# Documentation
+README.md
+
+# CI/CD
+.github/
+
+# Tests and benchmarks
+tests/
+benchmarks/

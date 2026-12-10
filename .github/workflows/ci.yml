@@ -16,6 +16,31 @@ permissions:
 jobs:
   validate:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      POSTGRES_PASSWORD: ci_test_password
+      DATABASE_URL: postgresql+psycopg://llm_app:ci_test_password@127.0.0.1:5432/llm_platform_test
+      COOKIE_SECURE: "false"
+      LLAMA_URL: http://127.0.0.1:8080
+
+    services:
+      postgres:
+        image: postgres:16
+
+        env:
+          POSTGRES_USER: llm_app
+          POSTGRES_PASSWORD: ci_test_password
+          POSTGRES_DB: llm_platform_test
+
+        ports:
+          - 5432:5432
+
+        options: >-
+          --health-cmd "pg_isready -U llm_app -d llm_platform_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
 
     steps:
       - name: Checkout repository
@@ -24,24 +49,37 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            gateway/requirements.txt
+            database/requirements.txt
 
       - name: Verify Python
         run: python --version
 
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r gateway/requirements.txt
+          pip install -r database/requirements.txt
+          pip install pytest
+
       - name: Validate Python syntax
-        run: python -m compileall -q app benchmarks tests
+        run: |
+          python -m compileall -q gateway database benchmarks tests
 
       - name: Validate Docker Compose
         run: docker compose -f compose.yaml config -q
 
-      - name: Install gateway test dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r gateway/requirements.txt pytest
+      - name: Apply database migrations
+        run: python -m alembic upgrade head
 
-      - name: Test FastAPI gateway
-        run: python -m pytest tests/test_gateway.py -v
+      - name: Check database migration consistency
+        run: python -m alembic check
+
+      - name: Run automated tests
+        run: python -m pytest tests/ -v --tb=short
 
       - name: Build FastAPI Docker image
         run: docker build -f gateway/Dockerfile -t ai-gateway:ci .

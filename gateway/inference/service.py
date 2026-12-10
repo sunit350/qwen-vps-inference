@@ -4,7 +4,7 @@ import time
 
 import anyio
 import httpx
-
+from datetime import datetime, timezone
 from fastapi import HTTPException
 from starlette.concurrency import run_in_threadpool
 
@@ -51,10 +51,13 @@ def record_start(auth, request):
                 request=request,
             )
 
+            admitted_at = datetime.now(timezone.utc)
+
             validate_request_quotas(
                 db=db,
                 user_id=auth.user_id,
                 limits=limits,
+                admitted_at=admitted_at,
             )
 
             return start_usage_event(
@@ -62,6 +65,7 @@ def record_start(auth, request):
                 user_id=auth.user_id,
                 api_key_id=auth.api_key_id,
                 request=request,
+                admitted_at=admitted_at,
             )
 
         except Exception:

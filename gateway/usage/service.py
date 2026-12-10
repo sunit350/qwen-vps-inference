@@ -19,6 +19,7 @@ def start_usage_event(
     user_id: uuid.UUID,
     api_key_id: uuid.UUID | None,
     request: InferenceRequest,
+    admitted_at: datetime,
 ) -> uuid.UUID:
 
     request_id = uuid.uuid4()
@@ -33,7 +34,7 @@ def start_usage_event(
             mode="json"
         ),
         status=RequestStatus.RUNNING,
-        started_at=datetime.now(timezone.utc),
+        started_at=admitted_at,
     )
 
     try:
@@ -45,7 +46,6 @@ def start_usage_event(
         raise
 
     return request_id
-
 
 def complete_usage_event(
     db: Session,
