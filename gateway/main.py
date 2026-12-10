@@ -21,8 +21,11 @@ from gateway.auth.inference_auth import (
 # local_provider = LlamaCppProvider()
 
 app = FastAPI(title="Multi-Model AI Gateway", version="0.1.0")
-app.include_router(auth_router)
-app.include_router(admin_router)
+# app.include_router(auth_router)
+# app.include_router(admin_router)
+# app.include_router(auth_router)
+# app.include_router(admin_router)
+# app.include_router(api_keys_router)
 app.include_router(auth_router)
 app.include_router(admin_router)
 app.include_router(api_keys_router)
