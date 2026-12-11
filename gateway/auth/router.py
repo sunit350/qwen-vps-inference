@@ -6,6 +6,7 @@ from fastapi import (
     APIRouter,
     Depends,
     HTTPException,
+    Request,
     Response,
     status,
 )
@@ -31,6 +32,7 @@ from gateway.auth.schemas import (
     LoginResponse,
     UserResponse,
     MessageResponse,
+    ChangePasswordRequest,
 )
 
 from gateway.security.passwords import (
@@ -49,13 +51,12 @@ from gateway.auth.dependencies import (
     get_current_user,
     get_current_session,
 )
+from gateway.auth.inference_auth import AuthContext, validate_inference_credential
+from gateway.security.login_throttle import admit_login
 router = APIRouter(
     prefix="/auth",
     tags=["Authentication"],
 )
-
-
-import secrets
 
 
 DUMMY_PASSWORD_HASH = hash_password(
@@ -80,42 +81,48 @@ def build_user_response(user: User) -> UserResponse:
 )
 def login(
     request: LoginRequest,
+    http_request: Request,
     response: Response,
     db: Session = Depends(get_db),
 ):
+    admit_login(http_request.client.host if http_request.client else "unknown", request.email)
     user = db.scalar(
         select(User).where(
             User.email == request.email
         )
     )
 
+    user_id = user.id if user is not None else None
     stored_hash = (
         user.password_hash
         if user is not None
         else DUMMY_PASSWORD_HASH
     )
+    db.rollback()
 
     valid_password = verify_password(
         request.password,
         stored_hash,
     )
 
-    if user is None or not valid_password:
+    if user_id is None or not valid_password:
         raise HTTPException(
             status_code=401,
             detail="Invalid email or password",
         )
 
+    replacement_hash = hash_password(request.password) if needs_rehash(stored_hash) else None
+    user = db.scalar(select(User).where(User.id == user_id).with_for_update(key_share=True))
+    if user is None or user.password_hash != stored_hash:
+        raise HTTPException(401, "Invalid email or password")
     if user.status != UserStatus.ACTIVE:
         raise HTTPException(
             status_code=403,
             detail="Account is not active",
         )
 
-    if needs_rehash(user.password_hash):
-        user.password_hash = hash_password(
-            request.password
-        )
+    if replacement_hash is not None:
+        user.password_hash = replacement_hash
 
     raw_token, token_hash, expires_at = (
         generate_session_token()
@@ -142,6 +149,40 @@ def login(
         user=build_user_response(user),
         expires_at=expires_at,
     )
+
+
+@router.post("/change-password", response_model=MessageResponse)
+def change_password(
+    request: ChangePasswordRequest,
+    http_request: Request,
+    response: Response,
+    session: UserSession = Depends(get_current_session),
+    current: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    auth = AuthContext(user_id=current.id, session_id=session.id)
+    email, original_hash = current.email, current.password_hash
+    db.rollback()
+    admit_login(http_request.client.host if http_request.client else "unknown", email)
+    if not verify_password(request.current_password, original_hash):
+        raise HTTPException(401, "Current password is incorrect")
+    if request.new_password == request.current_password:
+        raise HTTPException(422, "Choose a different new password")
+    new_hash = hash_password(request.new_password)
+    user = db.scalar(select(User).where(User.id == auth.user_id).with_for_update(key_share=True))
+    if user is None or user.status != UserStatus.ACTIVE or user.password_hash != original_hash:
+        raise HTTPException(409, "Account changed during password rotation")
+    validate_inference_credential(db, auth)
+
+    user.password_hash = new_hash
+    db.execute(update(UserSession).where(
+        UserSession.user_id == user.id, UserSession.revoked_at.is_(None),
+    ).values(revoked_at=datetime.now(timezone.utc)))
+    raw_token, token_hash, expires_at = generate_session_token()
+    db.add(UserSession(user_id=user.id, token_hash=token_hash, expires_at=expires_at))
+    db.commit()
+    set_session_cookie(response, raw_token)
+    return MessageResponse(message="Password changed and previous sessions revoked")
 @router.get(
     "/me",
     response_model=UserResponse,

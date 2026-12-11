@@ -7,6 +7,7 @@ from database.models.user_session import UserSession
 from database.models.inference_attempt import InferenceAttempt
 from database.models.registered_model import RegisteredModel
 from database.models.experiment import Experiment
+from database.models.login_attempt import LoginAttempt
 
 __all__ = [
     "User",
@@ -21,4 +22,5 @@ __all__ = [
     "InferenceAttempt",
     "RegisteredModel",
     "Experiment",
+    "LoginAttempt",
 ]

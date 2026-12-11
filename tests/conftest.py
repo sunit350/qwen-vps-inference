@@ -12,7 +12,7 @@ TEST_PASSWORD = "IntegrationTestPassword123!"
 
 
 @pytest.fixture
-def integration_db():
+def integration_db(monkeypatch):
     database_url = os.environ.get("DATABASE_URL")
 
     if not database_url:
@@ -24,6 +24,10 @@ def integration_db():
         )
 
     from database.connection import SessionLocal
+    from gateway.security import login_throttle
+
+    # TestClient sessions share a synthetic peer across independent test accounts.
+    monkeypatch.setattr(login_throttle, "LOGIN_SOURCE_LIMIT", 10_000)
 
     with SessionLocal() as db:
         yield db

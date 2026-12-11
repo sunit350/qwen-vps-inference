@@ -2,57 +2,76 @@ name: Deploy Qwen to VPS
 
 on:
   workflow_dispatch:
+    inputs:
+      confirmation:
+        description: Type deploy-production to request this release
+        required: true
+        type: string
 
 permissions:
-  contents: read
+  actions: read
+
+concurrency:
+  group: qwen-production
+  cancel-in-progress: false
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main' && inputs.confirmation == 'deploy-production'
     runs-on: ubuntu-latest
     environment: production
-
+    timeout-minutes: 30
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Require CI success for the selected commit
+        env:
+          ACTIONS_TOKEN: ${{ github.token }}
+          RELEASE: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          curl --silent --show-error --fail \
+            --header "Authorization: Bearer $ACTIONS_TOKEN" \
+            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${RELEASE}&branch=main&event=push" \
+            | jq -e --arg sha "$RELEASE" '.workflow_runs | any(.head_sha == $sha and .conclusion == "success")' > /dev/null
 
-      - name: Deploy over SSH
-        uses: appleboy/ssh-action@v1
-        with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USER }}
-          key: ${{ secrets.VPS_SSH_KEY }}
-          script: |
-            set -e
-
-            cd /opt/qwen-vps-inference
-
-            echo "Updating repository..."
-            git fetch origin main
-            git checkout -B main origin/main
-
-            echo "Validating Docker Compose..."
-            docker compose config -q
-
-            echo "Starting multi-model inference server..."
-            docker compose up -d
-
-            echo "Checking containers..."
-            docker compose ps
-
-            echo "Checking model router health..."
-            for i in $(seq 1 30); do
-              if curl -fsS http://127.0.0.1:8080/health; then
-                echo "Inference server is healthy"
-                exit 0
-              fi
-              sleep 2
-            done
-
-            echo "Health check failed"
-            docker compose logs --tail=50
-            exit 1
-          # script: |
-          #   whoami
-          #   hostname
-          #   docker --version
-          #   docker compose version
+      - name: Release approved main commit
+        env:
+          RELEASE: ${{ github.sha }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          PUBLIC_HOST: ${{ vars.PUBLIC_HOST }}
+          ENABLE_MONITORING: ${{ vars.ENABLE_MONITORING }}
+          APP_DATABASE_NAME: ${{ vars.APP_DATABASE_NAME }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ $RELEASE =~ ^[0-9a-f]{40}$ ]]
+          [[ $VPS_HOST =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
+          [[ $VPS_USER =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]]
+          [[ $PUBLIC_HOST =~ ^[a-zA-Z0-9]([a-zA-Z0-9.-]*[a-zA-Z0-9])?$ && $PUBLIC_HOST == *.* ]]
+          [[ ${ENABLE_MONITORING:-0} =~ ^[01]$ ]]
+          database=${APP_DATABASE_NAME:-llm_platform}
+          [[ $database =~ ^(llm_platform|llm_restore_[a-z0-9_]+)$ && ${#database} -le 63 ]]
+          [[ -n $VPS_SSH_KEY && -n $VPS_KNOWN_HOSTS ]]
+          key=$(mktemp)
+          known_hosts=$(mktemp)
+          trap 'rm -f -- "$key" "$known_hosts"' EXIT
+          printf '%s\n' "$VPS_SSH_KEY" > "$key"
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > "$known_hosts"
+          ssh -i "$key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o "UserKnownHostsFile=$known_hosts" -o GlobalKnownHostsFile=/dev/null \
+            "$VPS_USER@$VPS_HOST" "bash -s -- $RELEASE $PUBLIC_HOST ${ENABLE_MONITORING:-0} $database" <<'REMOTE'
+          set -euo pipefail
+          cd /opt/qwen-vps-inference
+          release=$1
+          export PUBLIC_HOST=$2
+          export ENABLE_MONITORING=$3
+          export APP_DATABASE_NAME=$4
+          git diff --quiet
+          git diff --cached --quiet
+          git fetch origin main
+          [[ $(git rev-parse FETCH_HEAD) == "$release" ]]
+          git checkout --detach "$release"
+          bash ops/release.sh "$release"
+          REMOTE

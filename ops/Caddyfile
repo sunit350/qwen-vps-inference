@@ -1,0 +1,6 @@
+{$PUBLIC_HOST} {
+	header Strict-Transport-Security "max-age=31536000"
+	@private path /internal/* /docs /redoc /openapi.json
+	respond @private 404
+	reverse_proxy gateway:8000
+}

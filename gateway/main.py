@@ -17,6 +17,8 @@ from gateway.experiments.router import router as experiments_router
 from gateway.dashboard.router import ROOT as DASHBOARD_ROOT, router as dashboard_router
 from gateway.monitoring.metrics import GatewayMetricsMiddleware
 from gateway.monitoring.router import router as monitoring_router
+from gateway.security.browser import BrowserRequestProtection
+from gateway.health import router as health_router
 from starlette.staticfiles import StaticFiles
 from gateway.providers.openai import KEY_HEADER, parse_openai_key
 from gateway.registry.router import router as registry_router
@@ -36,6 +38,7 @@ from gateway.auth.inference_auth import (
 
 app = FastAPI(title="Multi-Model AI Gateway", version="0.1.0")
 app.add_middleware(GatewayMetricsMiddleware)
+app.add_middleware(BrowserRequestProtection)
 app.include_router(auth_router)
 app.include_router(admin_router)
 app.include_router(api_keys_router)
@@ -45,13 +48,14 @@ app.include_router(admin_usage_router)
 app.include_router(experiments_router)
 app.include_router(dashboard_router)
 app.include_router(monitoring_router)
+app.include_router(health_router)
 app.mount("/dashboard/assets", StaticFiles(directory=DASHBOARD_ROOT / "assets"), name="dashboard-assets")
 
 
 @app.exception_handler(RequestValidationError)
 async def redact_inference_validation(request: Request, error: RequestValidationError):
     route_path = getattr(request.scope.get("route"), "path", "")
-    if route_path == "/v1/inference" or route_path.startswith("/experiments"):
+    if route_path in ("/v1/inference", "/auth/login", "/auth/register", "/auth/change-password") or route_path.startswith("/experiments"):
         # Validation errors can otherwise echo arbitrary input or extra field names.
         return JSONResponse(status_code=422, content={"detail": [
             {"loc": ["body"], "msg": "Invalid request", "type": "value_error"},

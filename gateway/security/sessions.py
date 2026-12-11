@@ -10,8 +10,8 @@ SESSION_COOKIE_NAME = "llm_session"
 SESSION_DURATION_HOURS = 24
 
 COOKIE_SECURE = (
-    os.getenv("COOKIE_SECURE", "true").lower()
-    != "false"
+    os.getenv("PUBLIC_ORIGIN", "").startswith("https://")
+    or os.getenv("COOKIE_SECURE", "true").lower() != "false"
 )
 
 
@@ -37,6 +37,7 @@ def set_session_cookie(
     response: Response,
     token: str,
 ):
+    response.headers["Cache-Control"] = "no-store"
     response.set_cookie(
         key=SESSION_COOKIE_NAME,
         value=token,
@@ -49,6 +50,7 @@ def set_session_cookie(
 
 
 def clear_session_cookie(response: Response):
+    response.headers["Cache-Control"] = "no-store"
     response.delete_cookie(
         key=SESSION_COOKIE_NAME,
         path="/",

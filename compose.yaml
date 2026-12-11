@@ -1,6 +1,6 @@
 services:
   qwen:
-    image: ghcr.io/ggml-org/llama.cpp:server
+    image: "${LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-b13119@sha256:e8da32ac2b1806db0afa27c50874d474cd8576437e452da17173991540b4dd41}"
     container_name: qwen-inference
     restart: unless-stopped
 
@@ -28,7 +28,7 @@ services:
     build:
       context: .
       dockerfile: gateway/Dockerfile
-    image: ai-gateway:dev
+    image: "${GATEWAY_IMAGE:-ai-gateway:dev}"
     container_name: ai-gateway
     restart: unless-stopped
     ports:
@@ -38,8 +38,15 @@ services:
       LLAMA_URL: "${LLAMA_URL:-http://qwen:8080}"
       LOCAL_GLOBAL_CONCURRENCY: "${LOCAL_GLOBAL_CONCURRENCY:-1}"
       OPENAI_GLOBAL_CONCURRENCY: "${OPENAI_GLOBAL_CONCURRENCY:-1}"
-      DATABASE_URL: "postgresql+psycopg://llm_app:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/llm_platform"
+      DATABASE_URL: "postgresql+psycopg://llm_app:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/${APP_DATABASE_NAME:-llm_platform}"
       COOKIE_SECURE: "${COOKIE_SECURE:-true}"
+      LOGIN_SOURCE_LIMIT: "${LOGIN_SOURCE_LIMIT:-60}"
+      LOGIN_ACCOUNT_LIMIT: "${LOGIN_ACCOUNT_LIMIT:-10}"
+    healthcheck:
+      test: ["CMD", "python", "-m", "gateway.scripts.check_readiness"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
     depends_on:
       qwen:
         condition: service_started
@@ -47,7 +54,7 @@ services:
         condition: service_healthy
 
   postgres:
-    image: postgres:16
+    image: postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
     container_name: llm-postgres
     restart: unless-stopped
     environment:

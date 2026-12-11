@@ -13,6 +13,7 @@ const pages = {
   usage: ["Usage", "Review inference activity, token accounting, and current limits.", usage],
   inference: ["Inference", "Run a prompt against a model available to your account.", infer],
   experiments: ["Experiments", "Compare models and settings across repeat trials.", experiments],
+  security: ["Account security", "Change your password or end all active sessions.", security],
   models: ["Model registry", "Set model availability and token limits.", registry, true],
   users: ["Users and quotas", "Review approvals and manage access and workload limits.", users, true],
   audit: ["Audit log", "Review changes made by administrators.", audit, true],
@@ -20,6 +21,26 @@ const pages = {
 let profile = null;
 let revision = 0;
 let userScope = null;
+
+function security(context) {
+  const currentPassword = input("current_password", "password", { required: true, autocomplete: "current-password" });
+  const newPassword = input("new_password", "password", { required: true, minlength: 12, maxlength: 128,
+    autocomplete: "new-password" });
+  const change = form(context, "Change password", async (values) => {
+    currentPassword.value = "";
+    newPassword.value = "";
+    const result = await api("/auth/change-password", { method: "POST", body: Object.fromEntries(values) });
+    context.report(result.message);
+  }, field("Current password", currentPassword), field("New password", newPassword));
+  const signOutAll = action(context, "Sign out all sessions", async () => {
+    await api("/auth/logout-all", { method: "POST" });
+    if (!context.active()) return;
+    profile = null;
+    signIn();
+    report("All sessions signed out.");
+  }, { class: "secondary" });
+  context.view.append(card("Password", change), card("Sessions", row(signOutAll)));
+}
 
 function report(message = "", error = false) {
   notice.textContent = message;
