@@ -312,6 +312,7 @@ def test_failed_inference_recorded(
     approved_user,
     integration_db,
     monkeypatch,
+    mocked_provider,
 ):
 
     async def mock_failure(request):
