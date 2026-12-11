@@ -1,3 +1,4 @@
+import json
 import os
 import uuid
 import time
@@ -18,6 +19,34 @@ class LlamaCppProvider:
             "LLAMA_URL",
             "http://127.0.0.1:8080",
         )
+
+    def list_model_ids(self) -> set[str]:
+        with httpx.Client(timeout=10.0, follow_redirects=False, trust_env=False) as client:
+            with client.stream("GET", f"{self.base_url.rstrip('/')}/v1/models") as response:
+                response.raise_for_status()
+                body = bytearray()
+                for chunk in response.iter_bytes(chunk_size=65536):
+                    if len(body) + len(chunk) > 1024 * 1024:
+                        raise ValueError("Model discovery response exceeds 1 MiB")
+                    body.extend(chunk)
+
+        payload = json.loads(body)
+        entries = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(entries, list) or len(entries) > 1000:
+            raise ValueError("Invalid model discovery response")
+
+        model_ids = set()
+        for entry in entries:
+            model_id = entry.get("id") if isinstance(entry, dict) else None
+            if (
+                not isinstance(model_id, str)
+                or not 1 <= len(model_id) <= 200
+                or model_id != model_id.strip()
+                or not model_id.isprintable()
+            ):
+                raise ValueError("Invalid model ID in discovery response")
+            model_ids.add(model_id)
+        return model_ids
 
     async def count_input_tokens(
         self,

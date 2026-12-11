@@ -25,6 +25,11 @@ from gateway.quotas.service import (
     validate_token_quotas,
 )
 from gateway.providers.llamacpp import LlamaCppProvider
+from gateway.registry.service import (
+    lock_inference_model,
+    validate_model_context,
+    validate_model_output,
+)
 
 from gateway.usage.service import (
     start_usage_event,
@@ -53,6 +58,7 @@ def record_start(
     with SessionLocal() as db:
 
         try:
+            model = lock_inference_model(db, request.provider, request.model)
             limits = lock_user_quota(
                 db=db,
                 user_id=auth.user_id,
@@ -64,6 +70,8 @@ def record_start(
                 request=request,
             )
             validate_inference_credential(db, auth)
+            validate_model_output(model, output_tokens)
+            validate_model_context(model.context_tokens, input_tokens, output_tokens)
 
             admitted_at = datetime.now(timezone.utc)
 
@@ -130,7 +138,7 @@ async def execute_inference(
 ) -> InferenceResponse:
 
     request_id = uuid4()
-    await run_in_threadpool(admit_attempt, request_id, auth, request)
+    context_tokens = await run_in_threadpool(admit_attempt, request_id, auth, request)
     backend_idle = True
 
     try:
@@ -145,8 +153,7 @@ async def execute_inference(
         if type(input_tokens) is not int or input_tokens <= 0:
             raise HTTPException(502, "Invalid input token count")
 
-        if input_tokens + request.parameters.max_tokens > 2048:
-            raise HTTPException(400, "Requested tokens exceed model context limit")
+        validate_model_context(context_tokens, input_tokens, request.parameters.max_tokens)
 
         backend_idle = False
         try:

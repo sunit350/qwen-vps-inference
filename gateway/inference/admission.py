@@ -11,6 +11,7 @@ from database.connection import SessionLocal
 from database.models import InferenceAttempt
 from gateway.auth.inference_auth import AuthContext, validate_inference_credential
 from gateway.quotas.service import lock_user_quota, validate_inference_permissions
+from gateway.registry.service import lock_inference_model, validate_model_output
 from gateway.schemas import InferenceRequest
 
 
@@ -26,12 +27,14 @@ def lock_local_admission(db: Session) -> None:
     db.execute(select(func.pg_advisory_xact_lock(834619204572)))
 
 
-def admit_attempt(attempt_id: UUID, auth: AuthContext, request: InferenceRequest):
+def admit_attempt(attempt_id: UUID, auth: AuthContext, request: InferenceRequest) -> int:
     with SessionLocal.begin() as db:
         lock_local_admission(db)
+        model = lock_inference_model(db, request.provider, request.model)
         limits = lock_user_quota(db, auth.user_id)
         validate_inference_permissions(db, auth, request)
         validate_inference_credential(db, auth)
+        validate_model_output(model, request.parameters.max_tokens)
 
         now = db.scalar(select(func.clock_timestamp()))
         cutoff = now - RPM_WINDOW
@@ -76,6 +79,7 @@ def admit_attempt(attempt_id: UUID, auth: AuthContext, request: InferenceRequest
             )
         )
         db.add(InferenceAttempt(id=attempt_id, user_id=auth.user_id, started_at=now))
+        return model.context_tokens
 
 
 def release_attempt(attempt_id: UUID) -> None:

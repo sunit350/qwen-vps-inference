@@ -9,18 +9,11 @@ from database.models import (
     UserRole,
     UserLimit,
     AdminAuditLog,
+    RegisteredModel,
 )
 
 from gateway.admin.schemas import UserLimitsUpdate
-
-
-AVAILABLE_MODELS = {
-    "qwen3-0.6b-q4_k_m",
-    "qwen3-1.7b-q4_k_m",
-    "qwen3-8b-q4_k_m",
-    "qwen2.5-coder-1.5b-q4_k_m",
-    "deepseek-r1-distill-qwen-1.5b-q4_k_m",
-}
+from gateway.registry.service import LOCAL_PROVIDER
 
 
 def get_user_limits(
@@ -94,10 +87,14 @@ def update_user_limits(
         )
 
     if "allowed_models" in changes:
-        invalid_models = (
-            set(changes["allowed_models"])
-            - AVAILABLE_MODELS
+        requested_models = set(changes["allowed_models"])
+        known_models = db.scalars(
+            select(RegisteredModel.model_id).where(
+                RegisteredModel.provider == LOCAL_PROVIDER,
+                RegisteredModel.model_id.in_(requested_models),
+            )
         )
+        invalid_models = requested_models.difference(known_models)
 
         if invalid_models:
             raise HTTPException(

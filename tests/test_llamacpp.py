@@ -75,3 +75,50 @@ def use_transport(monkeypatch, handle):
         httpx, "AsyncClient",
         lambda **options: client(transport=httpx.MockTransport(handle), **options),
     )
+
+
+def test_model_discovery_uses_fixed_endpoint_and_ignores_capability_claims(monkeypatch):
+    provider = LlamaCppProvider()
+    provider.base_url = "http://configured-backend/"
+
+    def handle(request):
+        assert request.method == "GET"
+        assert str(request.url) == "http://configured-backend/v1/models"
+        return httpx.Response(200, json={"data": [
+            {"id": "custom/model", "meta": {"n_ctx_train": 2**31}},
+            {"id": "custom/model"},
+            {"id": "second", "url": "http://untrusted.invalid"},
+        ]})
+
+    use_discovery_transport(monkeypatch, handle)
+    assert provider.list_model_ids() == {"custom/model", "second"}
+
+
+@pytest.mark.parametrize("entries", [None, [{}], [{"id": "\x00"}], [{"id": "x" * 201}]])
+def test_model_discovery_rejects_malformed_snapshot(monkeypatch, entries):
+    use_discovery_transport(
+        monkeypatch, lambda request: httpx.Response(200, json={"data": entries}),
+    )
+    with pytest.raises(ValueError):
+        LlamaCppProvider().list_model_ids()
+
+
+def test_model_discovery_does_not_follow_redirects(monkeypatch):
+    paths = []
+
+    def handle(request):
+        paths.append(request.url.path)
+        return httpx.Response(302, headers={"Location": "http://untrusted.invalid/other"})
+
+    use_discovery_transport(monkeypatch, handle)
+    with pytest.raises(httpx.HTTPStatusError):
+        LlamaCppProvider().list_model_ids()
+    assert paths == ["/v1/models"]
+
+
+def use_discovery_transport(monkeypatch, handle):
+    client = httpx.Client
+    monkeypatch.setattr(
+        httpx, "Client",
+        lambda **options: client(transport=httpx.MockTransport(handle), **options),
+    )
