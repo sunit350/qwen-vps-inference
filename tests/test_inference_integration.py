@@ -120,7 +120,8 @@ def test_successful_inference(
     assert data["model"] == MODEL
     assert data["answer"] == "This is a mocked LLM response."
     assert data["usage"]["total_tokens"] == 50
-    assert data["metrics"]["total_latency_ms"] == 500.0
+    assert data["metrics"]["total_latency_ms"] > 0
+    assert data["metrics"]["latency_scope"] == "gateway_request"
 
 
 def test_usage_event_recorded(
@@ -152,8 +153,10 @@ def test_usage_event_recorded(
     assert event.input_tokens == 20
     assert event.output_tokens == 30
     assert event.total_tokens == 50
-    assert event.total_latency_ms == 500.0
-    assert event.tokens_per_second == 60.0
+    metrics = response.json()["metrics"]
+    assert event.total_latency_ms == metrics["total_latency_ms"] > 0
+    assert event.tokens_per_second == metrics["tokens_per_second"] > 0
+    assert event.latency_scope == metrics["latency_scope"] == "gateway_request"
     assert event.http_status == 200
     assert event.completed_at is not None
     assert event.api_key_id is None

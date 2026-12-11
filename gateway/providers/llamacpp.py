@@ -2,15 +2,39 @@ import json
 import os
 import uuid
 import time
+from collections.abc import AsyncGenerator, AsyncIterator
+
 import httpx
 
+from gateway.providers.telemetry import (
+    read_cache_count, read_cached_tokens, read_duration, read_token_usage,
+)
 from gateway.schemas import (
     InferenceRequest,
     InferenceResponse,
     InferenceMetrics,
-    TokenUsage,
-    is_valid_token_usage,
 )
+
+
+class IncompleteCompletionStream(RuntimeError):
+    """The upstream response did not confirm that generation finished."""
+
+
+async def _sse_data(response: httpx.Response) -> AsyncIterator[str]:
+    lines = []
+    length = 0
+    async for line in response.aiter_lines():
+        if not line:
+            if lines:
+                yield "\n".join(lines)
+                lines.clear()
+                length = 0
+        elif line.startswith("data:"):
+            part = line.removeprefix("data:").removeprefix(" ")
+            length += len(part) + 1
+            if length > 262_144:
+                raise IncompleteCompletionStream("Oversized completion event")
+            lines.append(part)
 
 
 class LlamaCppProvider:
@@ -124,13 +148,7 @@ class LlamaCppProvider:
 
                 return len(tokens)
 
-    async def generate(
-        self,
-        request: InferenceRequest,
-    ) -> InferenceResponse:
-
-        request_id = str(uuid.uuid4())
-
+    def _completion_payload(self, request: InferenceRequest) -> dict:
         payload = {
             "model": request.model,
             "messages": [
@@ -147,15 +165,18 @@ class LlamaCppProvider:
             },
         }
 
-        if request.parameters.seed is not None:
-            payload["seed"] = request.parameters.seed
+        for parameter in ("seed", "top_k", "repeat_penalty"):
+            value = getattr(request.parameters, parameter)
+            if value is not None:
+                payload[parameter] = value
+        return payload
 
-        start_time = time.perf_counter()
-
+    async def generate(self, request: InferenceRequest) -> InferenceResponse:
+        started = time.perf_counter()
         async with httpx.AsyncClient(timeout=300.0) as client:
             response = await client.post(
                 f"{self.base_url}/v1/chat/completions",
-                json=payload,
+                json=self._completion_payload(request),
             )
             response.raise_for_status()
             result = response.json()
@@ -165,23 +186,53 @@ class LlamaCppProvider:
         except (AttributeError, IndexError, KeyError, TypeError) as error:
             raise ValueError("Invalid completion response") from error
 
-        total_latency_ms = (
-            time.perf_counter() - start_time
-        ) * 1000
+        return self._completion_response(request, answer, result, started)
 
+    async def stream(self, request: InferenceRequest) -> AsyncGenerator[str | InferenceResponse, None]:
+        payload = self._completion_payload(request)
+        payload.update(stream=True, stream_options={"include_usage": True})
+        started = time.perf_counter()
+        telemetry = {}
+        finished = False
+        async with httpx.AsyncClient(timeout=300.0) as client:
+            async with client.stream(
+                "POST", f"{self.base_url}/v1/chat/completions", json=payload,
+            ) as response:
+                response.raise_for_status()
+                async for data in _sse_data(response):
+                    if data == "[DONE]":
+                        finished = True
+                        break
+                    try:
+                        chunk = json.loads(data)
+                        if not isinstance(chunk, dict) or "error" in chunk:
+                            raise ValueError
+                        for key in ("usage", "timings"):
+                            if isinstance(chunk.get(key), dict):
+                                telemetry[key] = chunk[key]
+                        choices = chunk.get("choices", [])
+                        delta = choices[0].get("delta", {}).get("content") if choices else None
+                        if delta is not None and not isinstance(delta, str):
+                            raise ValueError
+                    except (ValueError, KeyError, TypeError, AttributeError) as error:
+                        raise IncompleteCompletionStream("Invalid completion event") from error
+                    if delta:
+                        yield delta
+
+        if not finished:
+            raise IncompleteCompletionStream("Completion stream ended before its terminal event")
+        yield self._completion_response(request, "", telemetry, started)
+
+    def _completion_response(
+        self, request: InferenceRequest, answer: str, result: dict, started: float,
+    ) -> InferenceResponse:
+        total_latency_ms = (time.perf_counter() - started) * 1000
         usage_data = result.get("usage")
-        usage = TokenUsage()
-        if isinstance(usage_data, dict):
-            input_tokens = usage_data.get("prompt_tokens")
-            output_tokens = usage_data.get("completion_tokens")
-            total_tokens = usage_data.get("total_tokens")
-            if is_valid_token_usage(input_tokens, output_tokens, total_tokens):
-                usage = TokenUsage(
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    total_tokens=total_tokens,
-                )
-
+        usage = read_token_usage(usage_data, "prompt_tokens", "completion_tokens")
+        timings = result.get("timings")
+        cached = read_cached_tokens(usage_data, "prompt_tokens_details", usage.input_tokens)
+        if cached is None and isinstance(timings, dict):
+            cached = read_cache_count(timings.get("cache_n"), usage.input_tokens)
         tokens_per_second = None
 
         if usage.output_tokens is not None and total_latency_ms > 0:
@@ -190,18 +241,22 @@ class LlamaCppProvider:
             )
 
         return InferenceResponse(
-            request_id=request_id,
+            request_id=str(uuid.uuid4()),
             provider="local",
             model=request.model,
             answer=answer,
             parameters=request.parameters,
             usage=usage,
             metrics=InferenceMetrics(
+                latency_scope="provider_round_trip",
                 total_latency_ms=round(total_latency_ms, 2),
                 tokens_per_second=(
                     round(tokens_per_second, 2)
                     if tokens_per_second is not None
                     else None
                 ),
+                prompt_eval_ms=read_duration(timings, "prompt_ms"),
+                decode_ms=read_duration(timings, "predicted_ms"),
+                cached_input_tokens=cached,
             ),
         )

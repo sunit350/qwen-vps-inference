@@ -61,6 +61,27 @@ def _recorded_metric(column):
     return case(((column >= 0) & (column < float("inf")), column))
 
 
+_INTEGER_PARAMETERS = ("top_k", "max_tokens", "seed")
+_NUMBER_PARAMETERS = ("temperature", "top_p", "repeat_penalty")
+_PARAMETER_NAMES = (*_INTEGER_PARAMETERS, *_NUMBER_PARAMETERS, "reasoning_effort")
+
+
+def _recorded_parameters(row) -> dict[str, int | float | str]:
+    parameters = {}
+    for name in _INTEGER_PARAMETERS:
+        value = row[name]
+        if type(value) is int and value >= 0:
+            parameters[name] = value
+    for name in _NUMBER_PARAMETERS:
+        value = row[name]
+        if type(value) in (float, int) and 0 <= value < float("inf"):
+            parameters[name] = value
+    effort = row["reasoning_effort"]
+    if isinstance(effort, str) and effort in ("none", "low", "medium"):
+        parameters["reasoning_effort"] = effort
+    return parameters
+
+
 def history(db: Session, filters: HistoryFilters, user_id: UUID | None) -> RequestHistory:
     usage = UsageEvent
     conditions = _conditions(filters, user_id)
@@ -73,6 +94,9 @@ def history(db: Session, filters: HistoryFilters, user_id: UUID | None) -> Reque
             usage.request_id, usage.user_id, usage.api_key_id, usage.provider, usage.model,
             usage.status, usage.http_status, usage.error_code, usage.started_at, usage.completed_at,
             usage.estimated_cost_usd,
+            usage.latency_scope,
+            usage.cached_input_tokens,
+            *(usage.parameters[name].label(name) for name in _PARAMETER_NAMES),
             case((valid_actual_usage(), usage.input_tokens)).label("actual_input"),
             case((valid_actual_usage(), usage.output_tokens)).label("actual_output"),
             case((valid_actual_usage(), usage.total_tokens)).label("actual_total"),
@@ -82,6 +106,8 @@ def history(db: Session, filters: HistoryFilters, user_id: UUID | None) -> Reque
             _recorded_metric(usage.tokens_per_second).label("tokens_per_second"),
             _recorded_metric(usage.time_to_first_token_ms).label("time_to_first_token_ms"),
             _recorded_metric(usage.model_load_time_ms).label("model_load_time_ms"),
+            _recorded_metric(usage.prompt_eval_ms).label("prompt_eval_ms"),
+            _recorded_metric(usage.decode_ms).label("decode_ms"),
         )
         .where(*conditions)
         .order_by(usage.started_at.desc(), usage.request_id.desc())
@@ -111,6 +137,7 @@ def _request_record(row) -> RequestRecord:
         )
     return RequestRecord.model_validate({
         **row, "actual_usage": actual, "reservation": reservation,
+        "parameters": _recorded_parameters(row),
     })
 
 

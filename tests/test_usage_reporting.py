@@ -35,7 +35,7 @@ def reporting_data(authenticated_user, approved_user, admin_client, created_api_
     valid = event(
         user_id, provider, input_tokens=6, output_tokens=4, total_tokens=10,
         reservation=30, total_latency_ms=20, tokens_per_second=12, api_key_id=api_key_id,
-        parameters={"prompt": "private-prompt-marker", "key": "private-secret-marker"},
+        parameters={"prompt": "private-prompt-marker", "key": "private-secret-marker", "temperature": 0.2},
     )
     failed = event(
         user_id, provider, started_at=START + timedelta(minutes=1), status=RequestStatus.FAILED,
@@ -208,6 +208,8 @@ def test_usage_totals_groups_and_private_fields(authenticated_user, created_api_
     assert valid["actual_usage"] == {"input_tokens": 6, "output_tokens": 4, "total_tokens": 10}
     assert valid["reservation"]["total_tokens"] == 30
     assert valid["charged_tokens"] == 10
+    assert valid["parameters"] == {"temperature": 0.2}
+    assert valid["metric_sources"]["total_latency_ms"] == "legacy_unspecified"
     assert valid["time_to_first_token_ms"] is None and valid["model_load_time_ms"] is None
     legacy = records[data["legacy"]]
     assert legacy["actual_usage"] is legacy["reservation"] is legacy["charged_tokens"] is None
@@ -219,7 +221,7 @@ def test_usage_totals_groups_and_private_fields(authenticated_user, created_api_
         assert "private-prompt-marker" not in body
         assert "private-secret-marker" not in body
         assert created_api_key["api_key"] not in body
-        assert '"parameters"' not in body
+    assert '"parameters"' not in response.text
 
     filtered = authenticated_user.get("/usage/requests", params={
         "provider": data["provider"], "api_key_id": data["key_id"],

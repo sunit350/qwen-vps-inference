@@ -5,7 +5,7 @@ from uuid import UUID
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from database.models import RequestStatus
-from gateway.schemas import TokenUsage
+from gateway.schemas import InferenceTelemetry, TokenUsage
 
 
 class UsageFilters(BaseModel):
@@ -44,7 +44,7 @@ class AdminStatisticsFilters(StatisticsFilters):
     user_id: UUID | None = None
 
 
-class RequestRecord(BaseModel):
+class RequestRecord(InferenceTelemetry):
     request_id: UUID
     user_id: UUID
     api_key_id: UUID | None
@@ -58,10 +58,7 @@ class RequestRecord(BaseModel):
     actual_usage: TokenUsage | None
     reservation: TokenUsage | None
     charged_tokens: int | None
-    total_latency_ms: float | None
-    tokens_per_second: float | None
-    time_to_first_token_ms: float | None
-    model_load_time_ms: float | None
+    parameters: dict[str, int | float | str]
     estimated_cost_usd: Decimal | None
 
 

@@ -12,6 +12,7 @@ from gateway.auth.router import router as auth_router
 from gateway.admin.router import router as admin_router
 from gateway.api_keys.router import router as api_keys_router
 from gateway.inference.service import execute_inference
+from gateway.inference.streaming import InferenceStreamResponse
 from gateway.providers.openai import KEY_HEADER, parse_openai_key
 from gateway.registry.router import router as registry_router
 from gateway.registry.schemas import ModelCatalog
@@ -127,3 +128,10 @@ async def inference(
         auth=auth,
         openai_key=openai_key,
     )
+
+
+@app.post("/v1/inference/stream", status_code=200, response_class=InferenceStreamResponse)
+async def stream_inference(
+    request: InferenceRequest, auth: AuthContext = Depends(get_inference_auth),
+):
+    return InferenceStreamResponse(request, auth)

@@ -168,6 +168,10 @@ def complete_usage_event(
         event.model_load_time_ms = (
             response.metrics.model_load_time_ms
         )
+        event.latency_scope = response.metrics.latency_scope
+        event.prompt_eval_ms = response.metrics.prompt_eval_ms
+        event.decode_ms = response.metrics.decode_ms
+        event.cached_input_tokens = response.metrics.cached_input_tokens
 
         event.status = RequestStatus.SUCCESS
         event.http_status = 200
@@ -186,6 +190,7 @@ def fail_usage_event(
     http_status: int,
     error_code: str,
     total_latency_ms: float | None = None,
+    time_to_first_token_ms: float | None = None,
 ) -> None:
 
     try:
@@ -203,6 +208,8 @@ def fail_usage_event(
         event.http_status = http_status
         event.error_code = error_code
         event.total_latency_ms = total_latency_ms
+        event.latency_scope = "gateway_request" if total_latency_ms is not None else None
+        event.time_to_first_token_ms = time_to_first_token_ms
         event.completed_at = datetime.now(timezone.utc)
 
         db.commit()

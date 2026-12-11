@@ -6,12 +6,11 @@ from decimal import Decimal
 import httpx
 from pydantic import SecretStr
 
+from gateway.providers.telemetry import read_cached_tokens, read_token_usage
 from gateway.schemas import (
     InferenceMetrics,
     OpenAIInferenceRequest,
     OpenAIInferenceResponse,
-    TokenUsage,
-    is_valid_token_usage,
 )
 
 
@@ -124,18 +123,13 @@ class OpenAIProvider:
             ) from None
 
         raw_usage = result.get("usage")
-        usage = TokenUsage()
+        usage = read_token_usage(raw_usage, "input_tokens", "output_tokens")
         cost = None
-        if isinstance(raw_usage, dict):
-            input_tokens = raw_usage.get("input_tokens")
-            output_tokens = raw_usage.get("output_tokens")
-            total_tokens = raw_usage.get("total_tokens")
-            if is_valid_token_usage(input_tokens, output_tokens, total_tokens):
-                usage = TokenUsage(input_tokens=input_tokens, output_tokens=output_tokens, total_tokens=total_tokens)
-                cost = (
-                    (input_tokens * INPUT_USD_PER_MILLION + output_tokens * OUTPUT_USD_PER_MILLION)
-                    / 1_000_000
-                ).quantize(Decimal("0.00000001"))
+        if usage.input_tokens is not None and usage.output_tokens is not None:
+            cost = (
+                (usage.input_tokens * INPUT_USD_PER_MILLION + usage.output_tokens * OUTPUT_USD_PER_MILLION)
+                / 1_000_000
+            ).quantize(Decimal("0.00000001"))
 
         throughput = None
         if usage.output_tokens is not None and latency_ms > 0:
@@ -149,7 +143,11 @@ class OpenAIProvider:
             parameters=request.parameters,
             usage=usage,
             metrics=InferenceMetrics(
+                latency_scope="provider_round_trip",
                 total_latency_ms=round(latency_ms, 2), tokens_per_second=throughput,
+                cached_input_tokens=read_cached_tokens(
+                    raw_usage, "input_tokens_details", usage.input_tokens,
+                ),
             ),
             estimated_cost_usd=cost,
             provider_status=status,

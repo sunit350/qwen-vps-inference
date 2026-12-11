@@ -161,6 +161,10 @@ class UsageEvent(Base):
         Float,
         nullable=True,
     )
+    latency_scope: Mapped[str | None] = mapped_column(String(32))
+    prompt_eval_ms: Mapped[float | None] = mapped_column(Float)
+    decode_ms: Mapped[float | None] = mapped_column(Float)
+    cached_input_tokens: Mapped[int | None] = mapped_column(Integer)
 
     estimated_cost_usd: Mapped[Decimal | None] = mapped_column(
         Numeric(16, 8),

@@ -84,7 +84,10 @@ def test_openai_request_cost_and_metadata(
         assert request.headers["Authorization"] == f"Bearer {openai_key}"
         calls.append(json.loads(request.content))
         return httpx.Response(200, json=completion(
-            usage={"input_tokens": 10, "output_tokens": 4, "total_tokens": 14},
+            usage={
+                "input_tokens": 10, "output_tokens": 4, "total_tokens": 14,
+                "input_tokens_details": {"cached_tokens": 2},
+            },
         ))
 
     mock_openai(handler)
@@ -99,6 +102,8 @@ def test_openai_request_cost_and_metadata(
     assert result["provider_status"] == "completed"
     assert result["parameters"] == {"max_tokens": 32, "reasoning_effort": "low"}
     assert result["usage"]["total_tokens"] == 14
+    assert result["metrics"]["cached_input_tokens"] == 2
+    assert result["metrics"]["metric_sources"]["cached_input_tokens"] == "provider_reported"
     assert Decimal(result["estimated_cost_usd"]) == Decimal("0.000003")
     assert calls == [{
         "model": OPENAI_MODEL, "input": "Hello", "max_output_tokens": 32,
@@ -111,6 +116,7 @@ def test_openai_request_cost_and_metadata(
     assert row.api_key_id is None
     assert row.parameters == {"max_tokens": 32, "reasoning_effort": "low"}
     assert row.estimated_cost_usd == Decimal("0.000003")
+    assert row.cached_input_tokens == 2
     assert row.reserved_total_tokens == 101
     assert integration_db.get(InferenceAttempt, request_id).provider == "openai"
 
