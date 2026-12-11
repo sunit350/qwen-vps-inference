@@ -20,6 +20,8 @@ class InferenceRequest(BaseModel):
     parameters: GenerationParameters = Field(
         default_factory=GenerationParameters
     )
+    cache_prompt: bool | None = Field(default=None, exclude=True)
+    json_output: bool = Field(default=False, exclude=True)
 
 
 class OpenAIGenerationParameters(BaseModel):

@@ -166,6 +166,9 @@ async def prepare_inference(
     request: InferenceInput,
     auth: AuthContext,
     openai_key: SecretStr | None = None,
+    *,
+    request_id: UUID | None = None,
+    token_budget: int | None = None,
 ):
     if isinstance(request, OpenAIInferenceRequest):
         if auth.auth_method != "session":
@@ -178,6 +181,8 @@ async def prepare_inference(
             raise HTTPException(400, "Remove the OpenAI credential from the prompt")
 
     attempt = InferenceAttemptState()
+    if request_id is not None:
+        attempt.request_id = request_id
     context_tokens = await run_in_threadpool(admit_attempt, attempt.request_id, auth, request)
 
     try:
@@ -199,6 +204,8 @@ async def prepare_inference(
             raise HTTPException(502, "Invalid input token count")
 
         validate_model_context(context_tokens, input_tokens, request.parameters.max_tokens)
+        if token_budget is not None and input_tokens + request.parameters.max_tokens > token_budget:
+            raise HTTPException(422, "Experiment token budget exhausted")
 
         attempt.can_release = False
         try:
@@ -220,8 +227,11 @@ async def prepare_inference(
 
 async def execute_inference(
     request: InferenceInput, auth: AuthContext, openai_key: SecretStr | None = None,
+    *, request_id: UUID | None = None, token_budget: int | None = None,
 ) -> InferenceResponse:
-    async with prepare_inference(request, auth, openai_key) as attempt:
+    async with prepare_inference(
+        request, auth, openai_key, request_id=request_id, token_budget=token_budget,
+    ) as attempt:
         attempt.can_release = False
         try:
             response = await generate(attempt, request, openai_key)

@@ -169,6 +169,10 @@ class LlamaCppProvider:
             value = getattr(request.parameters, parameter)
             if value is not None:
                 payload[parameter] = value
+        if request.cache_prompt is not None:
+            payload["cache_prompt"] = request.cache_prompt
+        if request.json_output:
+            payload["response_format"] = {"type": "json_object"}
         return payload
 
     async def generate(self, request: InferenceRequest) -> InferenceResponse:

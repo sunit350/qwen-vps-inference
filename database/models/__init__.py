@@ -6,6 +6,7 @@ from database.models.admin_audit_log import AdminAuditLog
 from database.models.user_session import UserSession
 from database.models.inference_attempt import InferenceAttempt
 from database.models.registered_model import RegisteredModel
+from database.models.experiment import Experiment
 
 __all__ = [
     "User",
@@ -19,4 +20,5 @@ __all__ = [
     "UserSession",
     "InferenceAttempt",
     "RegisteredModel",
+    "Experiment",
 ]

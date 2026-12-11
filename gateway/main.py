@@ -13,6 +13,7 @@ from gateway.admin.router import router as admin_router
 from gateway.api_keys.router import router as api_keys_router
 from gateway.inference.service import execute_inference
 from gateway.inference.streaming import InferenceStreamResponse
+from gateway.experiments.router import router as experiments_router
 from gateway.providers.openai import KEY_HEADER, parse_openai_key
 from gateway.registry.router import router as registry_router
 from gateway.registry.schemas import ModelCatalog
@@ -36,14 +37,16 @@ app.include_router(api_keys_router)
 app.include_router(registry_router)
 app.include_router(usage_router)
 app.include_router(admin_usage_router)
+app.include_router(experiments_router)
 
 
 @app.exception_handler(RequestValidationError)
 async def redact_inference_validation(request: Request, error: RequestValidationError):
-    if getattr(request.scope.get("route"), "path", None) == "/v1/inference":
+    route_path = getattr(request.scope.get("route"), "path", "")
+    if route_path == "/v1/inference" or route_path.startswith("/experiments"):
         # Validation errors can otherwise echo arbitrary input or extra field names.
         return JSONResponse(status_code=422, content={"detail": [
-            {"loc": ["body"], "msg": "Invalid inference request", "type": "value_error"},
+            {"loc": ["body"], "msg": "Invalid request", "type": "value_error"},
         ]})
     return await request_validation_exception_handler(request, error)
 
