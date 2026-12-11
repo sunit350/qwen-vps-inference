@@ -8,7 +8,7 @@ from database.models import (
 )
 from datetime import datetime, timezone
 
-from sqlalchemy import select, func, case
+from sqlalchemy import BigInteger, select, func, case
 
 from database.models.usage_event import (
     UsageEvent,
@@ -78,7 +78,8 @@ def lock_user_quota(
     user = db.scalar(
         select(User)
         .where(User.id == user_id)
-        .with_for_update()
+        # Allow foreign-key checks by key revocation while serializing user updates.
+        .with_for_update(key_share=True)
         .execution_options(populate_existing=True)
     )
 
@@ -161,32 +162,34 @@ def get_consumed_tokens(
     db: Session,
     user_id,
     period_start: datetime,
-) -> int:
+) -> int | None:
 
+    valid_actual = (
+        (UsageEvent.status == RequestStatus.SUCCESS)
+        & (UsageEvent.input_tokens > 0)
+        & (UsageEvent.output_tokens >= 0)
+        & (
+            UsageEvent.total_tokens
+            == UsageEvent.input_tokens.cast(BigInteger) + UsageEvent.output_tokens
+        )
+    )
     charged_tokens = case(
-        (
-            (UsageEvent.status == RequestStatus.SUCCESS)
-            & (UsageEvent.total_tokens.is_not(None))
-            & (UsageEvent.total_tokens >= 0),
-            UsageEvent.total_tokens,
-        ),
-        else_=UsageEvent.reserved_total_tokens,
+        (valid_actual, UsageEvent.total_tokens),
+        else_=func.nullif(UsageEvent.reserved_total_tokens, 0),
     )
 
-    consumed = db.scalar(
+    consumed, unknown = db.execute(
         select(
-            func.coalesce(
-                func.sum(charged_tokens),
-                0,
-            )
+            func.coalesce(func.sum(charged_tokens), 0),
+            func.count().filter(charged_tokens.is_(None)),
         )
         .where(
             UsageEvent.user_id == user_id,
             UsageEvent.started_at >= period_start,
         )
-    )
+    ).one()
 
-    return int(consumed or 0)
+    return None if unknown else int(consumed)
 
 def validate_token_quotas(
     db: Session,
@@ -219,7 +222,7 @@ def validate_token_quotas(
     )
 
     if (
-        daily_tokens + reserved_total_tokens
+        daily_tokens is None or daily_tokens + reserved_total_tokens
         > limits.daily_token_limit
     ):
         raise HTTPException(
@@ -234,7 +237,7 @@ def validate_token_quotas(
     )
 
     if (
-        monthly_tokens + reserved_total_tokens
+        monthly_tokens is None or monthly_tokens + reserved_total_tokens
         > limits.monthly_token_limit
     ):
         raise HTTPException(

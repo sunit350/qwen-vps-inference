@@ -8,6 +8,7 @@ from gateway.schemas import (
     InferenceResponse,
     InferenceMetrics,
     TokenUsage,
+    is_valid_token_usage,
 )
 
 
@@ -50,7 +51,9 @@ class LlamaCppProvider:
 
                 template_data = template_response.json()
 
-                formatted_prompt = template_data.get("prompt")
+                formatted_prompt = (
+                    template_data.get("prompt") if isinstance(template_data, dict) else None
+                )
 
                 if (
                     not isinstance(formatted_prompt, str)
@@ -76,7 +79,7 @@ class LlamaCppProvider:
 
                 tokenize_data = tokenize_response.json()
 
-                tokens = tokenize_data.get("tokens")
+                tokens = tokenize_data.get("tokens") if isinstance(tokenize_data, dict) else None
 
                 if (
                     not isinstance(tokens, list)
@@ -128,36 +131,42 @@ class LlamaCppProvider:
             response.raise_for_status()
             result = response.json()
 
+        try:
+            answer = result["choices"][0]["message"].get("content", "")
+        except (AttributeError, IndexError, KeyError, TypeError) as error:
+            raise ValueError("Invalid completion response") from error
+
         total_latency_ms = (
             time.perf_counter() - start_time
         ) * 1000
 
-        usage_data = result.get("usage", {})
-
-        input_tokens = usage_data.get("prompt_tokens")
-        output_tokens = usage_data.get("completion_tokens")
-        total_tokens = usage_data.get("total_tokens")
+        usage_data = result.get("usage")
+        usage = TokenUsage()
+        if isinstance(usage_data, dict):
+            input_tokens = usage_data.get("prompt_tokens")
+            output_tokens = usage_data.get("completion_tokens")
+            total_tokens = usage_data.get("total_tokens")
+            if is_valid_token_usage(input_tokens, output_tokens, total_tokens):
+                usage = TokenUsage(
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    total_tokens=total_tokens,
+                )
 
         tokens_per_second = None
 
-        if output_tokens is not None and total_latency_ms > 0:
+        if usage.output_tokens is not None and total_latency_ms > 0:
             tokens_per_second = (
-                output_tokens / (total_latency_ms / 1000)
+                usage.output_tokens / (total_latency_ms / 1000)
             )
 
         return InferenceResponse(
             request_id=request_id,
             provider="local",
             model=request.model,
-            answer=result["choices"][0]["message"].get(
-                "content", ""
-            ),
+            answer=answer,
             parameters=request.parameters,
-            usage=TokenUsage(
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                total_tokens=total_tokens,
-            ),
+            usage=usage,
             metrics=InferenceMetrics(
                 total_latency_ms=round(total_latency_ms, 2),
                 tokens_per_second=(

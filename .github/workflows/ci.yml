@@ -22,7 +22,7 @@ jobs:
       POSTGRES_PASSWORD: ci_test_password
       DATABASE_URL: postgresql+psycopg://llm_app:ci_test_password@127.0.0.1:5432/llm_platform_test
       COOKIE_SECURE: "false"
-      LLAMA_URL: http://127.0.0.1:8080
+      LLAMA_URL: http://127.0.0.1:1
 
     services:
       postgres:

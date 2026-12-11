@@ -36,6 +36,7 @@ services:
     environment:
       # LLAMA_URL: http://qwen:8080
       LLAMA_URL: "${LLAMA_URL:-http://qwen:8080}"
+      LOCAL_GLOBAL_CONCURRENCY: "${LOCAL_GLOBAL_CONCURRENCY:-1}"
       DATABASE_URL: "postgresql+psycopg://llm_app:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/llm_platform"
       COOKIE_SECURE: "${COOKIE_SECURE:-true}"
     depends_on:

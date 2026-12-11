@@ -15,6 +15,7 @@ from database.models.usage_event import (
 from gateway.schemas import (
     InferenceRequest,
     InferenceResponse,
+    is_valid_token_usage,
 )
 
 logger = logging.getLogger(__name__)
@@ -27,9 +28,8 @@ def start_usage_event(
     admitted_at: datetime,
     reserved_input_tokens: int,
     reserved_output_tokens: int,
+    request_id: uuid.UUID,
 ) -> uuid.UUID:
-
-    request_id = uuid.uuid4()
 
     event = UsageEvent(
         request_id=request_id,
@@ -59,26 +59,6 @@ def start_usage_event(
         raise
 
     return request_id
-
-def is_valid_token_usage(usage) -> bool:
-
-    values = (
-        usage.input_tokens,
-        usage.output_tokens,
-        usage.total_tokens,
-    )
-
-    if any(
-        type(value) is not int or value < 0
-        for value in values
-    ):
-        return False
-
-    return (
-        usage.input_tokens > 0
-        and usage.total_tokens
-        == usage.input_tokens + usage.output_tokens
-    )
 
 def lock_usage_event(
     db: Session,
@@ -136,7 +116,7 @@ def complete_usage_event(
 
         usage = response.usage
 
-        if is_valid_token_usage(usage):
+        if is_valid_token_usage(usage.input_tokens, usage.output_tokens, usage.total_tokens):
 
             event.input_tokens = usage.input_tokens
             event.output_tokens = usage.output_tokens

@@ -25,6 +25,16 @@ class TokenUsage(BaseModel):
     total_tokens: int | None = None
 
 
+def is_valid_token_usage(input_tokens, output_tokens, total_tokens) -> bool:
+    # PostgreSQL Integer is signed 32-bit.
+    if any(
+        type(value) is not int or not 0 <= value <= 2_147_483_647
+        for value in (input_tokens, output_tokens, total_tokens)
+    ):
+        return False
+    return input_tokens > 0 and total_tokens == input_tokens + output_tokens
+
+
 class InferenceMetrics(BaseModel):
     total_latency_ms: float
     tokens_per_second: float | None = None

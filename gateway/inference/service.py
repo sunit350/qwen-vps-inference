@@ -5,12 +5,14 @@ import time
 import anyio
 import httpx
 from datetime import datetime, timezone
+from uuid import uuid4
 from fastapi import HTTPException
 from starlette.concurrency import run_in_threadpool
 
 from database.connection import SessionLocal
 
-from gateway.auth.inference_auth import AuthContext
+from gateway.auth.inference_auth import AuthContext, validate_inference_credential
+from gateway.inference.admission import admit_attempt, release_attempt
 
 from gateway.schemas import (
     InferenceRequest,
@@ -35,20 +37,8 @@ logger = logging.getLogger(__name__)
 
 local_provider = LlamaCppProvider()
 
-def check_permissions(
-    auth: AuthContext,
-    request: InferenceRequest,
-) -> None:
-
-    with SessionLocal() as db:
-        validate_inference_permissions(
-            db=db,
-            auth=auth,
-            request=request,
-        )
-
-
 def record_start(
+    request_id,
     auth: AuthContext,
     request: InferenceRequest,
     input_tokens: int,
@@ -73,6 +63,7 @@ def record_start(
                 auth=auth,
                 request=request,
             )
+            validate_inference_credential(db, auth)
 
             admitted_at = datetime.now(timezone.utc)
 
@@ -99,6 +90,7 @@ def record_start(
                 admitted_at=admitted_at,
                 reserved_input_tokens=input_tokens,
                 reserved_output_tokens=output_tokens,
+                request_id=request_id,
             )
 
         except Exception:
@@ -137,61 +129,78 @@ async def execute_inference(
     auth: AuthContext,
 ) -> InferenceResponse:
 
-    await run_in_threadpool(
-        check_permissions,
-        auth,
-        request,
-    )
+    request_id = uuid4()
+    await run_in_threadpool(admit_attempt, request_id, auth, request)
+    backend_idle = True
 
     try:
-        input_tokens = await local_provider.count_input_tokens(
-            request
-        )
+        backend_idle = False
+        try:
+            input_tokens = await local_provider.count_input_tokens(request)
+            backend_idle = True
+        except Exception as error:
+            backend_idle = definitely_finished(error)
+            raise tokenization_error(error) from error
 
-    except httpx.TimeoutException:
-        raise HTTPException(
-            status_code=504,
-            detail="Tokenization request timed out",
-        )
+        if type(input_tokens) is not int or input_tokens <= 0:
+            raise HTTPException(502, "Invalid input token count")
 
-    except httpx.HTTPError:
-        raise HTTPException(
-            status_code=502,
-            detail="Tokenization backend unavailable",
-        )
+        if input_tokens + request.parameters.max_tokens > 2048:
+            raise HTTPException(400, "Requested tokens exceed model context limit")
 
-    except Exception:
-        logger.exception("Input token counting failed")
+        backend_idle = False
+        try:
+            await run_in_threadpool(record_start, request_id, auth, request, input_tokens)
+        except HTTPException:
+            backend_idle = True
+            raise
 
-        raise HTTPException(
-            status_code=502,
-            detail="Unable to calculate input tokens",
-        )
+        try:
+            response = await generate(request_id, request)
+        except HTTPException as error:
+            backend_idle = definitely_finished(error.__cause__)
+            raise
 
-    if type(input_tokens) is not int or input_tokens <= 0:
-        raise HTTPException(
-            status_code=502,
-            detail="Invalid input token count",
-        )
+        try:
+            await run_in_threadpool(record_success, request_id, response)
+        except Exception as error:
+            logger.error("Failed to persist inference metrics for %s", request_id)
+            # Keep the attempt available for recovery of its unfinished usage row.
+            raise HTTPException(503, "Usage tracking temporarily unavailable") from error
 
-    context_limit = 2048
+        backend_idle = True
+        return response
+    finally:
+        if backend_idle:
+            try:
+                with anyio.CancelScope(shield=True):
+                    await run_in_threadpool(release_attempt, request_id)
+            except Exception:
+                logger.error("Failed to release inference attempt %s", request_id)
 
-    if (
-        input_tokens + request.parameters.max_tokens
-        > context_limit
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="Requested tokens exceed model context limit",
-        )
 
-    request_id = await run_in_threadpool(
-        record_start,
-        auth,
-        request,
-        input_tokens,
+def definitely_finished(error: BaseException | None) -> bool:
+    if isinstance(error, httpx.HTTPStatusError):
+        # Explicit rejections from the configured backend. Timeout responses
+        # and proxy/server failures can arrive while a backend call is still running.
+        return error.response.status_code in {400, 401, 403, 404, 405, 413, 415, 422, 429}
+
+    # No request was sent, or a full but invalid body was received.
+    return isinstance(
+        error, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, ValueError)
     )
 
+
+def tokenization_error(error: Exception) -> HTTPException:
+    if isinstance(error, httpx.TimeoutException):
+        return HTTPException(504, "Tokenization request timed out")
+    if isinstance(error, httpx.HTTPError):
+        return HTTPException(502, "Tokenization backend unavailable")
+    logger.warning("Input token counting failed (%s)", type(error).__name__)
+    return HTTPException(502, "Unable to calculate input tokens")
+
+
+async def generate(request_id, request: InferenceRequest) -> InferenceResponse:
     start_time = time.perf_counter()
 
     async def mark_failed(status, error_code):
@@ -211,11 +220,13 @@ async def execute_inference(
                     latency_ms,
                 )
 
-        except Exception:
+        except Exception as error:
             logger.error(
                 "Failed to finalize usage event %s",
                 request_id,
             )
+            if status != 499:
+                raise HTTPException(503, "Usage tracking temporarily unavailable") from error
 
     try:
         response = await local_provider.generate(request)
@@ -229,50 +240,31 @@ async def execute_inference(
         await mark_failed(499, "REQUEST_CANCELLED")
         raise
 
-    except httpx.TimeoutException:
+    except httpx.TimeoutException as error:
 
         await mark_failed(504, "INFERENCE_TIMEOUT")
 
         raise HTTPException(
             status_code=504,
             detail="Inference request timed out",
-        )
+        ) from error
 
-    except httpx.HTTPError:
+    except httpx.HTTPError as error:
 
         await mark_failed(502, "BACKEND_UNAVAILABLE")
 
         raise HTTPException(
             status_code=502,
             detail="Inference backend unavailable",
-        )
+        ) from error
 
-    except Exception:
+    except Exception as error:
 
         await mark_failed(500, "INTERNAL_ERROR")
 
         raise HTTPException(
             status_code=500,
             detail="Inference execution failed",
-        )
-
-    try:
-        await run_in_threadpool(
-            record_success,
-            request_id,
-            response,
-        )
-
-    except Exception:
-
-        logger.error(
-            "Failed to persist inference metrics for %s",
-            request_id,
-        )
-
-        raise HTTPException(
-            status_code=503,
-            detail="Usage tracking temporarily unavailable",
-        )
+        ) from error
 
     return response

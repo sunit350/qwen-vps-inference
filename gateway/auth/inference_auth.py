@@ -1,11 +1,13 @@
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 from uuid import UUID
 from database.connection import get_db
-from database.models import User, APIKey, UserStatus
+from database.models import APIKey, User, UserSession, UserStatus
 from gateway.auth.dependencies import get_current_session
 from gateway.auth.dependencies import get_current_user
 
@@ -20,6 +22,38 @@ class AuthContext:
     user_id: UUID
     api_key_id: UUID | None = None
     auth_method: str = "session"
+    session_id: UUID | None = None
+
+
+def validate_inference_credential(db: Session, auth: AuthContext) -> None:
+    if auth.auth_method == "api_key":
+        credential = db.scalar(
+            select(APIKey)
+            .where(APIKey.id == auth.api_key_id, APIKey.user_id == auth.user_id)
+            .with_for_update()
+        )
+        now = datetime.now(timezone.utc)
+        if (
+            credential is None
+            or not credential.is_active
+            or credential.revoked_at is not None
+            or (credential.expires_at is not None and credential.expires_at <= now)
+        ):
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid or missing API key",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        return
+
+    session = db.scalar(
+        select(UserSession)
+        .where(UserSession.id == auth.session_id, UserSession.user_id == auth.user_id)
+        .with_for_update()
+    )
+    now = datetime.now(timezone.utc)
+    if session is None or session.revoked_at is not None or session.expires_at <= now:
+        raise HTTPException(status_code=401, detail="Invalid or expired session")
 
 
 def get_inference_auth(
@@ -58,11 +92,13 @@ def get_inference_auth(
                 detail="Account is not active",
             )
 
-        return AuthContext(
-                user_id=user.id,
-                api_key_id=api_key.id,
-                auth_method="api_key",
-            )
+        auth = AuthContext(
+            user_id=user.id,
+            api_key_id=api_key.id,
+            auth_method="api_key",
+        )
+        db.rollback()
+        return auth
 
 
     session = get_current_session(
@@ -75,8 +111,9 @@ def get_inference_auth(
         db=db,
     )
 
-    return AuthContext(
+    auth = AuthContext(
         user_id=user.id,
-        api_key_id=None,
-        auth_method="session",
+        session_id=session.id,
     )
+    db.rollback()
+    return auth
