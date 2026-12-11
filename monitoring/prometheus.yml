@@ -1,0 +1,37 @@
+global:
+  scrape_interval: 15s
+  scrape_timeout: 5s
+
+scrape_configs:
+  - job_name: gateway
+    metrics_path: /internal/metrics
+    follow_redirects: false
+    authorization:
+      type: Bearer
+      credentials_file: /run/secrets/gateway_metrics_token
+    static_configs:
+      - targets: ["gateway:8000"]
+    sample_limit: 2500
+
+  - job_name: linux-host
+    static_configs:
+      - targets: ["node-exporter:9100"]
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'node_cpu_seconds_total|node_load(1|5|15)|node_memory_(MemTotal|MemAvailable)_bytes'
+        action: keep
+    sample_limit: 4000
+
+  - job_name: containers
+    static_configs:
+      - targets: ["cadvisor:8080"]
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: 'container_cpu_usage_seconds_total|container_memory_working_set_bytes'
+        action: keep
+      - source_labels: [id]
+        regex: '(.*/)?docker[-/][a-f0-9]{64}(\.scope)?'
+        action: keep
+      - regex: '__name__|job|instance|id|cpu'
+        action: labelkeep
+    sample_limit: 2500

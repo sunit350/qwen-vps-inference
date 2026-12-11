@@ -1,0 +1,108 @@
+import secrets
+from uuid import UUID, uuid4
+
+from prometheus_client.parser import text_string_to_metric_families
+from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
+
+from database.models import InferenceAttempt
+from gateway.inference.admission import release_attempt
+from gateway.monitoring import router as monitoring
+from tests.test_inference_integration import MODEL, inference_payload, mocked_provider
+
+
+def _samples(payload):
+    return {
+        (sample.name, tuple(sorted(sample.labels.items()))): sample.value
+        for family in text_string_to_metric_families(payload)
+        for sample in family.samples
+    }
+
+
+def _metric(samples, name, **labels):
+    return samples.get((name, tuple(sorted(labels.items()))), 0)
+
+
+def test_metrics_route_is_disabled_by_default(client, monkeypatch):
+    monkeypatch.delenv("GATEWAY_METRICS_TOKEN_FILE", raising=False)
+    assert client.get("/internal/metrics").status_code == 404
+
+
+def test_metrics_token_is_required_and_invalid_config_stays_private(client, monkeypatch, tmp_path):
+    secret_file = tmp_path / "scraper-token"
+    monkeypatch.setenv("GATEWAY_METRICS_TOKEN_FILE", str(secret_file))
+    assert client.get("/internal/metrics").status_code == 503
+    secret_file.write_text("too-short", encoding="ascii")
+    assert client.get("/internal/metrics").status_code == 503
+    token = secrets.token_urlsafe(32)
+    secret_file.write_text(token + "\n", encoding="ascii")
+    assert client.get("/internal/metrics").status_code == 401
+    assert client.get("/internal/metrics", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    headers = [("Authorization", f"Bearer {token}"), ("Authorization", f"Bearer {token}")]
+    assert client.get("/internal/metrics", headers=headers).status_code == 401
+    response = client.get("/internal/metrics", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 200 and token not in response.text
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.headers["Content-Type"].startswith("text/plain")
+
+
+def test_gateway_metrics_use_bounded_labels_and_match_validated_usage(
+    authenticated_user, approved_user, integration_db, mocked_provider, tmp_path, monkeypatch,
+):
+    token = secrets.token_urlsafe(32)
+    secret_file = tmp_path / "scraper-token"
+    secret_file.write_text(token, encoding="ascii")
+    monkeypatch.setenv("GATEWAY_METRICS_TOKEN_FILE", str(secret_file))
+    headers = {"Authorization": f"Bearer {token}"}
+
+    def scrape():
+        return authenticated_user.get("/internal/metrics", headers=headers)
+
+    previous = _samples(scrape().text)
+    prompt = f"synthetic-{uuid4().hex}"
+    assert authenticated_user.post(
+        "/v1/inference", json={**inference_payload(), "prompt": prompt},
+    ).status_code == 200
+    # Arbitrary paths and query strings are never used as label values.
+    assert authenticated_user.get(f"/{prompt}?user_hint={prompt}").status_code == 404
+
+    active = uuid4()
+    now = integration_db.scalar(select(func.now()))
+    integration_db.add(InferenceAttempt(id=active, user_id=UUID(approved_user["user_id"]), started_at=now))
+    integration_db.commit()
+    try:
+        response = scrape()
+        assert response.status_code == 200
+        assert prompt not in response.text and token not in response.text and MODEL not in response.text
+        samples = _samples(response.text)
+        for metric, labels, amount in (
+            ("gateway_http_requests_total", {"operation": "inference", "status_class": "2xx"}, 1),
+            ("gateway_http_requests_total", {"operation": "other", "status_class": "4xx"}, 1),
+            ("gateway_inference_events_total", {"provider": "local", "outcome": "success"}, 1),
+            ("gateway_inference_duration_seconds_count", {"provider": "local", "outcome": "success"}, 1),
+            ("gateway_inference_reserved_tokens_total", {"provider": "local"}, 148),
+            ("gateway_inference_reported_tokens_total", {"provider": "local", "direction": "input"}, 20),
+            ("gateway_inference_reported_tokens_total", {"provider": "local", "direction": "output"}, 30),
+        ):
+            assert _metric(samples, metric, **labels) - _metric(previous, metric, **labels) == amount
+        assert _metric(samples, "gateway_capacity_collection_success") == 1
+        assert _metric(samples, "gateway_capacity_occupied", provider="local") == 1
+    finally:
+        release_attempt(active)
+    assert _metric(_samples(scrape().text), "gateway_capacity_occupied", provider="local") == 0
+
+
+def test_database_outage_does_not_replace_capacity_with_zero(client, tmp_path, monkeypatch):
+    token = secrets.token_urlsafe(32)
+    secret_file = tmp_path / "scraper-token"
+    secret_file.write_text(token, encoding="ascii")
+    monkeypatch.setenv("GATEWAY_METRICS_TOKEN_FILE", str(secret_file))
+
+    def unavailable():
+        raise OperationalError("private query", {}, RuntimeError("private details"))
+
+    monkeypatch.setattr(monitoring, "SessionLocal", unavailable)
+    result = client.get("/internal/metrics", headers={"Authorization": f"Bearer {token}"})
+    assert result.status_code == 200
+    assert "gateway_capacity_collection_success 0.0" in result.text
+    assert "gateway_capacity_occupied" not in result.text and "private details" not in result.text

@@ -1,0 +1,90 @@
+services:
+  gateway:
+    environment:
+      GATEWAY_METRICS_TOKEN_FILE: /run/secrets/gateway_metrics_token
+    secrets:
+      - gateway_metrics_token
+    networks:
+      - default
+      - monitoring
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=1GB
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    secrets:
+      - gateway_metrics_token
+    networks:
+      - monitoring
+
+  node-exporter:
+    image: prom/node-exporter:v1.13.1
+    restart: unless-stopped
+    command:
+      - --path.procfs=/host/proc
+      - --collector.disable-defaults
+      - --collector.cpu
+      - --collector.meminfo
+      - --collector.loadavg
+    volumes:
+      - /proc:/host/proc:ro
+    networks:
+      - monitoring
+
+  cadvisor:
+    image: ghcr.io/google/cadvisor:0.55.1
+    restart: unless-stopped
+    cgroup: host
+    command:
+      - --store_container_labels=false
+      - --disable_root_cgroup_stats=true
+      - --enable_metrics=cpu,memory
+    volumes:
+      - /sys:/sys:ro
+    networks:
+      - monitoring
+
+  grafana:
+    image: grafana/grafana:13.4.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_SECURITY_COOKIE_SAMESITE: strict
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    secrets:
+      - grafana_admin_password
+    networks:
+      - monitoring
+      - grafana_access
+
+secrets:
+  gateway_metrics_token:
+    file: "${GATEWAY_METRICS_SECRET_FILE:?Set GATEWAY_METRICS_SECRET_FILE}"
+  grafana_admin_password:
+    file: "${GRAFANA_ADMIN_SECRET_FILE:?Set GRAFANA_ADMIN_SECRET_FILE}"
+
+networks:
+  monitoring:
+    internal: true
+  grafana_access:
+
+volumes:
+  prometheus_data:
+  grafana_data:

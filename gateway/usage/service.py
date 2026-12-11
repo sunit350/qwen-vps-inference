@@ -18,6 +18,9 @@ from gateway.schemas import (
     OpenAIInferenceResponse,
     is_valid_token_usage,
 )
+from gateway.monitoring.metrics import (
+    INFERENCE_CACHED, INFERENCE_RESERVATIONS, INFERENCE_TOKENS, provider_label, record_finalized,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +62,9 @@ def start_usage_event(
         db.rollback()
         raise
 
+    INFERENCE_RESERVATIONS.labels(provider_label(request.provider)).inc(
+        reserved_input_tokens + reserved_output_tokens
+    )
     return request_id
 
 def lock_usage_event(
@@ -116,8 +122,10 @@ def complete_usage_event(
             return
 
         usage = response.usage
+        provider = event.provider
+        valid_usage = is_valid_token_usage(usage.input_tokens, usage.output_tokens, usage.total_tokens)
 
-        if is_valid_token_usage(usage.input_tokens, usage.output_tokens, usage.total_tokens):
+        if valid_usage:
 
             event.input_tokens = usage.input_tokens
             event.output_tokens = usage.output_tokens
@@ -183,6 +191,15 @@ def complete_usage_event(
         db.rollback()
         raise
 
+    record_finalized(provider, "success", response.metrics.total_latency_ms, response.metrics.time_to_first_token_ms)
+    if valid_usage:
+        label = provider_label(provider)
+        INFERENCE_TOKENS.labels(label, "input").inc(usage.input_tokens)
+        INFERENCE_TOKENS.labels(label, "output").inc(usage.output_tokens)
+        cached = response.metrics.cached_input_tokens
+        if cached is not None and 0 <= cached <= usage.input_tokens:
+            INFERENCE_CACHED.labels(label).inc(cached)
+
 
 def fail_usage_event(
     db: Session,
@@ -205,6 +222,7 @@ def fail_usage_event(
             return
 
         event.status = RequestStatus.FAILED
+        provider = event.provider
         event.http_status = http_status
         event.error_code = error_code
         event.total_latency_ms = total_latency_ms
@@ -217,3 +235,5 @@ def fail_usage_event(
     except Exception:
         db.rollback()
         raise
+
+    record_finalized(provider, "failure", total_latency_ms, time_to_first_token_ms)

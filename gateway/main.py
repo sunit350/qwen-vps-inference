@@ -15,6 +15,8 @@ from gateway.inference.service import execute_inference
 from gateway.inference.streaming import InferenceStreamResponse
 from gateway.experiments.router import router as experiments_router
 from gateway.dashboard.router import ROOT as DASHBOARD_ROOT, router as dashboard_router
+from gateway.monitoring.metrics import GatewayMetricsMiddleware
+from gateway.monitoring.router import router as monitoring_router
 from starlette.staticfiles import StaticFiles
 from gateway.providers.openai import KEY_HEADER, parse_openai_key
 from gateway.registry.router import router as registry_router
@@ -33,6 +35,7 @@ from gateway.auth.inference_auth import (
 )
 
 app = FastAPI(title="Multi-Model AI Gateway", version="0.1.0")
+app.add_middleware(GatewayMetricsMiddleware)
 app.include_router(auth_router)
 app.include_router(admin_router)
 app.include_router(api_keys_router)
@@ -41,6 +44,7 @@ app.include_router(usage_router)
 app.include_router(admin_usage_router)
 app.include_router(experiments_router)
 app.include_router(dashboard_router)
+app.include_router(monitoring_router)
 app.mount("/dashboard/assets", StaticFiles(directory=DASHBOARD_ROOT / "assets"), name="dashboard-assets")
 
 
