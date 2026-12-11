@@ -1,0 +1,130 @@
+import { action, api, card, el, field, form, input, muted, row } from "./ui.js";
+import { infer, usage } from "./workbench.js";
+import { experiments } from "./experiments.js";
+import { audit, registry, users } from "./admin.js";
+
+const view = document.querySelector("#view");
+const navigation = document.querySelector("#navigation");
+const account = document.querySelector("#account");
+const title = document.querySelector("#page-title");
+const pageContext = document.querySelector("#page-context");
+const notice = document.querySelector("#notice");
+const pages = {
+  usage: ["Usage", "Review inference activity, token accounting, and current limits.", usage],
+  inference: ["Inference", "Run a prompt against a model available to your account.", infer],
+  experiments: ["Experiments", "Compare models and settings across repeat trials.", experiments],
+  models: ["Model registry", "Set model availability and token limits.", registry, true],
+  users: ["Users and quotas", "Review approvals and manage access and workload limits.", users, true],
+  audit: ["Audit log", "Review changes made by administrators.", audit, true],
+};
+let profile = null;
+let revision = 0;
+let userScope = null;
+
+function report(message = "", error = false) {
+  notice.textContent = message;
+  notice.classList.toggle("error", error);
+}
+
+function current(ticket) {
+  return {
+    profile, view, userScope,
+    active: () => ticket === revision,
+    report: (message, error) => { if (ticket === revision) report(message, error); },
+    showUsage: (user) => {
+      userScope = { id: user.user_id, email: user.email };
+      location.hash = "usage";
+    },
+  };
+}
+
+async function show() {
+  if (!profile || location.hash === "#content") return;
+  const hash = location.hash.slice(1);
+  const name = Object.hasOwn(pages, hash) ? hash : "usage";
+  const [heading, description, render, admin] = pages[name];
+  if (admin && profile.role !== "admin") {
+    location.hash = "usage";
+    return;
+  }
+  const context = current(++revision);
+  if (name === "usage") userScope = null;
+  navigation.hidden = false;
+  navigation.replaceChildren();
+  for (const [key, [label, , , restricted]] of Object.entries(pages)) {
+    if (restricted && profile.role !== "admin") continue;
+    if (key === "models") navigation.append(el("p", { class: "nav-label" }, "Administration"));
+    navigation.append(el("a", { href: `#${key}`, "aria-current": key === name ? "page" : null }, label));
+  }
+  account.replaceChildren(el("p", {}, profile.email), action(context, "Sign out", async () => {
+    await api("/auth/logout", { method: "POST" });
+    profile = null;
+    userScope = null;
+    signIn();
+  }, { class: "secondary" }));
+  document.title = `${heading} · Inference Workbench`;
+  title.textContent = heading;
+  pageContext.textContent = description;
+  report();
+  view.replaceChildren();
+  try {
+    await render(context);
+  } catch (error) {
+    if (!context.active()) return;
+    if (error.status === 401) {
+      profile = null;
+      signIn();
+      report("Your session expired. Sign in again.", true);
+    } else {
+      report(error.message || "Unable to load this page.", true);
+    }
+  }
+}
+
+function signIn(register = false) {
+  const context = current(++revision);
+  navigation.hidden = true;
+  navigation.replaceChildren();
+  account.replaceChildren();
+  document.title = "Inference Workbench";
+  title.textContent = register ? "Request access" : "Sign in";
+  pageContext.textContent = "Inference Workbench";
+  report();
+  const label = register ? "Request access" : "Sign in";
+  const password = input("password", "password", {
+    required: true, autocomplete: register ? "new-password" : "current-password",
+    minlength: register ? 12 : 1, maxlength: 128,
+  });
+  const authForm = form(context, label, async (values) => {
+    const body = Object.fromEntries(values);
+    password.value = "";
+    if (register) {
+      await api("/auth/register", { method: "POST", body });
+      if (context.active()) {
+        signIn();
+        report("Access requested. An administrator must approve your account.");
+      }
+    } else {
+      const session = await api("/auth/login", { method: "POST", body });
+      if (context.active()) {
+        profile = session.user;
+        await show();
+      }
+    }
+  }, register ? field("Full name", input("full_name", "text", { required: true, autocomplete: "name", maxlength: 150 })) : null,
+  field("Email", input("email", "email", { required: true, autocomplete: "username" })),
+  field("Password", password));
+  view.replaceChildren(el("div", { class: "auth" }, card(
+    register ? "Create an account" : "Account access", authForm,
+    row(action(context, register ? "Back to sign in" : "Request an account", () => signIn(!register), { class: "secondary" })),
+  )));
+}
+
+window.addEventListener("hashchange", () => { if (profile) void show(); });
+try {
+  profile = await api("/auth/me");
+  await show();
+} catch (error) {
+  signIn();
+  if (error.status !== 401) report(error.message || "Unable to check your session.", true);
+}

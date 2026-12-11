@@ -14,6 +14,8 @@ from gateway.api_keys.router import router as api_keys_router
 from gateway.inference.service import execute_inference
 from gateway.inference.streaming import InferenceStreamResponse
 from gateway.experiments.router import router as experiments_router
+from gateway.dashboard.router import ROOT as DASHBOARD_ROOT, router as dashboard_router
+from starlette.staticfiles import StaticFiles
 from gateway.providers.openai import KEY_HEADER, parse_openai_key
 from gateway.registry.router import router as registry_router
 from gateway.registry.schemas import ModelCatalog
@@ -38,6 +40,8 @@ app.include_router(registry_router)
 app.include_router(usage_router)
 app.include_router(admin_usage_router)
 app.include_router(experiments_router)
+app.include_router(dashboard_router)
+app.mount("/dashboard/assets", StaticFiles(directory=DASHBOARD_ROOT / "assets"), name="dashboard-assets")
 
 
 @app.exception_handler(RequestValidationError)

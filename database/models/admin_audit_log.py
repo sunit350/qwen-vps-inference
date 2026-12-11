@@ -19,6 +19,7 @@ class AdminAuditLog(Base):
     __tablename__ = "admin_audit_logs"
 
     __table_args__ = (
+        Index("ix_audit_created_id", "created_at", "id"),
         Index(
             "ix_audit_admin_created",
             "admin_id",
@@ -43,11 +44,13 @@ class AdminAuditLog(Base):
         nullable=False,
     )
 
-    target_user_id: Mapped[uuid.UUID] = mapped_column(
+    target_user_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid,
         ForeignKey("users.id", ondelete="RESTRICT"),
-        nullable=False,
+        nullable=True,
     )
+    resource_provider: Mapped[str | None] = mapped_column(String(50))
+    resource_model_id: Mapped[str | None] = mapped_column(String(200))
 
     action: Mapped[str] = mapped_column(
         String(100),

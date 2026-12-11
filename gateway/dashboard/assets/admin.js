@@ -1,0 +1,159 @@
+import { action, api, badge, card, date, el, field, form, input, muted, number, pager, query, row, select, table } from "./ui.js";
+
+export async function registry(context) {
+  const contents = el("div", { class: "stack" });
+  const sync = action(context, "Sync llama.cpp models", async () => {
+    await api("/admin/models/sync", { method: "POST" });
+    await load();
+    context.report("Local registry synchronized.");
+  });
+  context.view.append(card("Registry controls", row(sync)), contents);
+  async function load() {
+    const models = await api("/admin/models");
+    if (!context.active()) return;
+    contents.replaceChildren(...models.map((model) => {
+      const setting = (title, name, value, min, max) => field(title,
+        input(name, "number", { value, min, max, required: true }));
+      const editor = form(context, "Save model", async (values) => {
+        await api(`/admin/models/${encodeURIComponent(model.provider)}/${encodeURIComponent(model.model_id)}`, {
+          method: "PATCH", body: { enabled: values.has("enabled"), context_tokens: Number(values.get("context")),
+            max_output_tokens: Number(values.get("output")) },
+        });
+        context.report(`Saved settings for ${model.model_id}.`);
+        await load();
+      }, row(
+        setting("Context tokens", "context", model.context_tokens, 2, 2048),
+        setting("Maximum output tokens", "output", model.max_output_tokens, 1, 2047),
+        el("label", { class: "check" }, input("enabled", "checkbox", { checked: model.enabled }), "Enabled"),
+      ));
+      return card(model.model_id, row(badge(model.provider), badge(model.available ? "Available" : "Unavailable"),
+        badge(model.enabled ? "Enabled" : "Disabled")), editor);
+    }));
+    if (!models.length) contents.append(muted("No registered models."));
+  }
+  await load();
+}
+
+const QUOTAS = [
+  ["daily_request_limit", "Daily requests"], ["monthly_request_limit", "Monthly requests"],
+  ["daily_token_limit", "Daily tokens"], ["monthly_token_limit", "Monthly tokens"],
+  ["requests_per_minute", "Requests per minute"], ["max_concurrent_requests", "Concurrent requests"],
+  ["max_output_tokens", "Maximum output tokens"], ["openai_daily_request_limit", "OpenAI daily requests"],
+  ["openai_monthly_request_limit", "OpenAI monthly requests"], ["openai_daily_token_limit", "OpenAI daily tokens"],
+  ["openai_monthly_token_limit", "OpenAI monthly tokens"],
+];
+
+export async function users(context) {
+  const filter = select("status", [["", "All statuses"], ["pending", "Pending approval"], ["active", "Active"],
+    ["suspended", "Suspended"], ["rejected", "Rejected"]]);
+  const accounts = el("div", { class: "stack" });
+  const editor = el("div", { class: "stack" });
+  const reason = input("reason", "text", { maxlength: 500 });
+  context.view.append(card("Account controls", row(field("Account status", filter),
+    field("Reason for the next account action (optional)", reason))), card("Accounts", accounts), editor);
+  let offset = 0;
+  let revision = 0;
+  filter.addEventListener("change", async () => {
+    offset = 0;
+    try { await load(); } catch (error) { context.report(error.message, true); }
+  });
+  async function load() {
+    const ticket = ++revision;
+    const result = await api(`/admin/users?${query({ account_status: filter.value, limit: 15, offset })}`);
+    if (!context.active() || ticket !== revision) return;
+    accounts.replaceChildren(table("Accounts", ["Name", "Email", "Role", "Status", "Actions"],
+      result.users.map((user) => {
+        const options = user.role === "admin" ? [] : ({
+          pending: [["Approve", "approve"], ["Reject", "reject"]],
+          active: [["Suspend", "suspend"]], suspended: [["Reactivate", "reactivate"]],
+        }[user.status] ?? []);
+        return [user.full_name, user.email, user.role, badge(user.status), row(
+          options.map(([label, verb]) => action(context, label, async () => {
+            const result = await api(`/admin/users/${user.user_id}/${verb}`, { method: "POST", body: {
+              reason: reason.value.trim() || null,
+            } });
+            reason.value = "";
+            context.report(result.message);
+            await load();
+          }, { class: "secondary", "aria-label": `${label} ${user.email}` })),
+          user.role !== "admin" ? action(context, "Quotas", () => edit(user), {
+            class: "secondary", "aria-label": `Quotas for ${user.email}`,
+          }) : null,
+          action(context, "Usage", () => context.showUsage(user), {
+            class: "secondary", "aria-label": `Usage for ${user.email}`,
+          }),
+        )];
+      })),
+      pager(context, offset ? () => { offset -= 15; return load(); } : null,
+        offset + 15 < result.total ? () => { offset += 15; return load(); } : null),
+    );
+  }
+  let editorRevision = 0;
+  async function edit(user) {
+    const ticket = ++editorRevision;
+    const route = `/admin/users/${user.user_id}/limits`;
+    const [limits, models] = await Promise.all([api(route), api("/admin/models")]);
+    if (!context.active() || ticket !== editorRevision) return;
+    const allowlist = (provider, key, title) => {
+      const options = new Set([...models.filter((model) => model.provider === provider).map((model) => model.model_id),
+        ...limits[key]]);
+      return el("fieldset", {}, el("legend", {}, title), [...options].map((model) =>
+        el("label", { class: "check" }, input(key, "checkbox", { value: model, checked: limits[key].includes(model) }), model)));
+    };
+    const quotaForm = form(context, "Save quotas", async (values) => {
+      const changes = {};
+      for (const [key] of QUOTAS) {
+        const value = Number(values.get(key));
+        if (value !== limits[key]) changes[key] = value;
+      }
+      for (const key of ["allowed_models", "openai_allowed_models"]) {
+        const valuesForKey = values.getAll(key);
+        if (limits[key].length !== valuesForKey.length || valuesForKey.some((value) => !limits[key].includes(value))) {
+          changes[key] = valuesForKey;
+        }
+      }
+      const external = values.has("external");
+      if (external !== limits.allow_external_providers) changes.allow_external_providers = external;
+      if (!Object.keys(changes).length) {
+        context.report("No quota changes to save.");
+        return;
+      }
+      const comment = values.get("reason").trim();
+      await api(route, { method: "PATCH", body: { ...changes, ...(comment ? { reason: comment } : {}) } });
+      context.report(`Saved quotas for ${user.email}.`);
+      if (ticket === editorRevision) await edit(user);
+    }, el("div", { class: "form-grid" }, QUOTAS.map(([name, label]) => field(label, input(name, "number", {
+      required: true, min: name === "max_output_tokens" ? 1 : 0,
+      max: name === "max_output_tokens" ? 2048 : 2147483647, value: limits[name],
+    })))),
+    el("div", { class: "split" }, allowlist("local", "allowed_models", "Allowed local models"),
+      allowlist("openai", "openai_allowed_models", "Allowed OpenAI models")),
+    el("label", { class: "check" }, input("external", "checkbox", { checked: limits.allow_external_providers }),
+      "Allow external providers"), field("Reason (optional)", input("reason", "text", { maxlength: 500 })));
+    const heading = el("h2", { tabindex: "-1" }, `Quotas for ${user.email}`);
+    editor.replaceChildren(el("section", { class: "card" }, heading, quotaForm));
+    heading.focus();
+  }
+  await load();
+}
+
+export async function audit(context) {
+  const box = el("div", { class: "stack" });
+  let offset = 0;
+  const criteria = form(context, "Filter audit", async () => { offset = 0; await load(); },
+    field("Target user ID (optional)", input("target", "text", { maxlength: 36 })));
+  context.view.append(card("Recent administrative changes", criteria, box));
+  async function load() {
+    const result = await api(`/admin/audit?${query({ offset, limit: 20,
+      target_user_id: new FormData(criteria).get("target") })}`);
+    if (!context.active()) return;
+    box.replaceChildren(table("Audit entries", ["Time", "Action", "Administrator", "Target", "Details"],
+      result.items.map((entry) => [date(entry.created_at), entry.action, entry.admin_id,
+        entry.target_user_id ?? [entry.resource_provider, entry.resource_model_id].filter(Boolean).join(" / "),
+        el("details", {}, el("summary", {}, "View change"), entry.reason ? el("p", {}, entry.reason) : null,
+          el("pre", {}, JSON.stringify({ before: entry.previous_values, after: entry.new_values }, null, 2)))])),
+      pager(context, offset ? () => { offset -= 20; return load(); } : null,
+        result.next_offset != null ? () => { offset = result.next_offset; return load(); } : null));
+  }
+  await load();
+}

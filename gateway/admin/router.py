@@ -1,16 +1,17 @@
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 
 from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 
 from database.connection import get_db
-from database.models import User, UserStatus
+from database.models import AdminAuditLog, User, UserStatus
 
 from gateway.auth.dependencies import require_admin
 
 from gateway.admin.schemas import (
     AdminUserResponse,
     AdminUserListResponse,
+    AuditPage,
 )
 import uuid
 from database.models import APIKey
@@ -40,6 +41,24 @@ router = APIRouter(
     tags=["Administration"],
     dependencies=[Depends(require_admin)],
 )
+
+
+@router.get("/audit", response_model=AuditPage)
+def list_audit(
+    response: Response,
+    limit: int = Query(25, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=2_147_483_647),
+    target_user_id: uuid.UUID | None = None,
+    db: Session = Depends(get_db),
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    query = select(AdminAuditLog)
+    if target_user_id is not None:
+        query = query.where(AdminAuditLog.target_user_id == target_user_id)
+    rows = db.scalars(query.order_by(
+        AdminAuditLog.created_at.desc(), AdminAuditLog.id.desc(),
+    ).offset(offset).limit(limit + 1)).all()
+    return {"items": rows[:limit], "next_offset": offset + limit if len(rows) > limit else None}
 
 
 def build_admin_user_response(

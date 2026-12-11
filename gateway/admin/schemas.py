@@ -21,6 +21,26 @@ class AdminUserListResponse(BaseModel):
     offset: int
     users: list[AdminUserResponse]
 
+
+class AuditEntry(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    admin_id: uuid.UUID
+    target_user_id: uuid.UUID | None
+    resource_provider: str | None
+    resource_model_id: str | None
+    action: str
+    previous_values: dict | None
+    new_values: dict | None
+    reason: str | None
+    created_at: datetime
+
+
+class AuditPage(BaseModel):
+    items: list[AuditEntry]
+    next_offset: int | None
+
 class AdminActionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
