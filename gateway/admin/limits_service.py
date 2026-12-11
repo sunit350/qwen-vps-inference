@@ -14,6 +14,7 @@ from database.models import (
 
 from gateway.admin.schemas import UserLimitsUpdate
 from gateway.registry.service import LOCAL_PROVIDER
+from gateway.providers.openai import OPENAI_PROVIDER
 
 
 def get_user_limits(
@@ -86,11 +87,13 @@ def update_user_limits(
             detail="Limit values cannot be null",
         )
 
-    if "allowed_models" in changes:
-        requested_models = set(changes["allowed_models"])
+    for field, provider in (("allowed_models", LOCAL_PROVIDER), ("openai_allowed_models", OPENAI_PROVIDER)):
+        if field not in changes:
+            continue
+        requested_models = set(changes[field])
         known_models = db.scalars(
             select(RegisteredModel.model_id).where(
-                RegisteredModel.provider == LOCAL_PROVIDER,
+                RegisteredModel.provider == provider,
                 RegisteredModel.model_id.in_(requested_models),
             )
         )
@@ -105,9 +108,7 @@ def update_user_limits(
                 },
             )
 
-        changes["allowed_models"] = list(
-            dict.fromkeys(changes["allowed_models"])
-        )
+        changes[field] = list(dict.fromkeys(changes[field]))
 
     previous_values = {}
     new_values = {}

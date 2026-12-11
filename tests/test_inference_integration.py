@@ -20,6 +20,7 @@ from gateway.inference import admission, service
 from gateway.scripts.recover_inference import recover_stopped_gateway
 
 from gateway.schemas import (
+    InferenceRequest,
     InferenceResponse,
     TokenUsage,
     InferenceMetrics,
@@ -1132,7 +1133,7 @@ def test_revocation_during_tokenization(
     assert get_usage_events(integration_db, approved_user) == []
     with pytest.raises(HTTPException) as denied:
         admission.admit_attempt(
-            uuid4(), auth, service.InferenceRequest.model_validate(inference_payload()),
+            uuid4(), auth, InferenceRequest.model_validate(inference_payload()),
         )
     assert denied.value.status_code == 401
 
@@ -1151,7 +1152,7 @@ def test_cancelled_generation_keeps_capacity_and_reservation(
 
         monkeypatch.setattr(local_provider, "generate", generate)
         pending = asyncio.create_task(service.execute_inference(
-            service.InferenceRequest.model_validate(inference_payload()), auth,
+            InferenceRequest.model_validate(inference_payload()), auth,
         ))
         await asyncio.wait_for(entered.wait(), 10)
         pending.cancel()
@@ -1180,7 +1181,7 @@ def test_crash_recovery_marks_abandoned_usage_and_preserves_charge(
     authenticated_user, approved_user, integration_db, mocked_provider,
 ):
     auth = session_auth(integration_db, approved_user)
-    request = service.InferenceRequest.model_validate(inference_payload())
+    request = InferenceRequest.model_validate(inference_payload())
     attempt_id = uuid4()
     admission.admit_attempt(attempt_id, auth, request)
     service.record_start(attempt_id, auth, request, 20)

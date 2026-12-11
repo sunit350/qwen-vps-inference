@@ -45,6 +45,11 @@ class UserLimitsResponse(BaseModel):
     max_output_tokens: int
     allowed_models: list[str]
     allow_external_providers: bool
+    openai_allowed_models: list[str]
+    openai_daily_request_limit: int
+    openai_monthly_request_limit: int
+    openai_daily_token_limit: int
+    openai_monthly_token_limit: int
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
@@ -76,6 +81,11 @@ class UserLimitsUpdate(BaseModel):
     )
     allowed_models: list[str] | None = None
     allow_external_providers: bool | None = None
+    openai_allowed_models: list[str] | None = None
+    openai_daily_request_limit: int | None = Field(default=None, ge=0, le=2147483647)
+    openai_monthly_request_limit: int | None = Field(default=None, ge=0, le=2147483647)
+    openai_daily_token_limit: int | None = Field(default=None, ge=0, le=2147483647)
+    openai_monthly_token_limit: int | None = Field(default=None, ge=0, le=2147483647)
     reason: str | None = Field(
         default=None, max_length=500
     )

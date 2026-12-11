@@ -45,7 +45,7 @@ def restore_registry(integration_db):
 def test_seeded_registry_preserves_aliases_and_permissions(admin_client, authenticated_user):
     response = admin_client.get("/admin/models")
     assert response.status_code == 200
-    entries = response.json()
+    entries = [entry for entry in response.json() if entry["provider"] == "local"]
     assert {row["task_alias"]: row["model_id"] for row in entries} == ALIASES
     assert all(row["enabled"] and row["available"] for row in entries)
     assert all(row["context_tokens"] == 2048 for row in entries)

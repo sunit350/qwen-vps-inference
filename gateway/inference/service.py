@@ -7,6 +7,7 @@ import httpx
 from datetime import datetime, timezone
 from uuid import uuid4
 from fastapi import HTTPException
+from pydantic import SecretStr
 from starlette.concurrency import run_in_threadpool
 
 from database.connection import SessionLocal
@@ -15,8 +16,9 @@ from gateway.auth.inference_auth import AuthContext, validate_inference_credenti
 from gateway.inference.admission import admit_attempt, release_attempt
 
 from gateway.schemas import (
-    InferenceRequest,
+    InferenceInput,
     InferenceResponse,
+    OpenAIInferenceRequest,
 )
 from gateway.quotas.service import (
     lock_user_quota,
@@ -25,6 +27,7 @@ from gateway.quotas.service import (
     validate_token_quotas,
 )
 from gateway.providers.llamacpp import LlamaCppProvider
+from gateway.providers.openai import OPENAI_MODEL, OpenAIError, OpenAIProvider, reserve_openai_input
 from gateway.registry.service import (
     lock_inference_model,
     validate_model_context,
@@ -41,11 +44,12 @@ from gateway.usage.service import (
 logger = logging.getLogger(__name__)
 
 local_provider = LlamaCppProvider()
+openai_provider = OpenAIProvider()
 
 def record_start(
     request_id,
     auth: AuthContext,
-    request: InferenceRequest,
+    request: InferenceInput,
     input_tokens: int,
 ):
 
@@ -89,6 +93,12 @@ def record_start(
                 reserved_total_tokens=reserved_total_tokens,
                 admitted_at=admitted_at,
             )
+            if isinstance(request, OpenAIInferenceRequest):
+                validate_request_quotas(db, auth.user_id, limits, admitted_at, provider=request.provider)
+                validate_token_quotas(
+                    db, auth.user_id, limits, reserved_total_tokens, admitted_at,
+                    provider=request.provider,
+                )
 
             return start_usage_event(
                 db=db,
@@ -133,22 +143,38 @@ def record_failure(
 
 
 async def execute_inference(
-    request: InferenceRequest,
+    request: InferenceInput,
     auth: AuthContext,
+    openai_key: SecretStr | None = None,
 ) -> InferenceResponse:
+    if isinstance(request, OpenAIInferenceRequest):
+        if auth.auth_method != "session":
+            raise HTTPException(403, "OpenAI inference requires a gateway session")
+        if openai_key is None:
+            raise HTTPException(400, "Provide one valid X-OpenAI-API-Key header")
+        if request.model != OPENAI_MODEL:
+            raise HTTPException(400, "Unsupported openai model")
+        if openai_key.get_secret_value() in request.prompt:
+            raise HTTPException(400, "Remove the OpenAI credential from the prompt")
 
     request_id = uuid4()
     context_tokens = await run_in_threadpool(admit_attempt, request_id, auth, request)
     backend_idle = True
 
     try:
-        backend_idle = False
-        try:
-            input_tokens = await local_provider.count_input_tokens(request)
-            backend_idle = True
-        except Exception as error:
-            backend_idle = definitely_finished(error)
-            raise tokenization_error(error) from error
+        if isinstance(request, OpenAIInferenceRequest):
+            try:
+                input_tokens = reserve_openai_input(request.prompt)
+            except UnicodeError:
+                raise HTTPException(400, "Prompt must be valid UTF-8") from None
+        else:
+            backend_idle = False
+            try:
+                input_tokens = await local_provider.count_input_tokens(request)
+                backend_idle = True
+            except Exception as error:
+                backend_idle = definitely_finished(error)
+                raise tokenization_error(error) from error
 
         if type(input_tokens) is not int or input_tokens <= 0:
             raise HTTPException(502, "Invalid input token count")
@@ -163,7 +189,7 @@ async def execute_inference(
             raise
 
         try:
-            response = await generate(request_id, request)
+            response = await generate(request_id, request, openai_key)
         except HTTPException as error:
             backend_idle = definitely_finished(error.__cause__)
             raise
@@ -187,6 +213,8 @@ async def execute_inference(
 
 
 def definitely_finished(error: BaseException | None) -> bool:
+    if isinstance(error, OpenAIError):
+        return error.finished
     if isinstance(error, httpx.HTTPStatusError):
         # Explicit rejections from the configured backend. Timeout responses
         # and proxy/server failures can arrive while a backend call is still running.
@@ -207,7 +235,9 @@ def tokenization_error(error: Exception) -> HTTPException:
     return HTTPException(502, "Unable to calculate input tokens")
 
 
-async def generate(request_id, request: InferenceRequest) -> InferenceResponse:
+async def generate(
+    request_id, request: InferenceInput, openai_key: SecretStr | None,
+) -> InferenceResponse:
     start_time = time.perf_counter()
 
     async def mark_failed(status, error_code):
@@ -236,7 +266,12 @@ async def generate(request_id, request: InferenceRequest) -> InferenceResponse:
                 raise HTTPException(503, "Usage tracking temporarily unavailable") from error
 
     try:
-        response = await local_provider.generate(request)
+        if isinstance(request, OpenAIInferenceRequest):
+            if openai_key is None:
+                raise OpenAIError(400, "OPENAI_KEY_MISSING", "OpenAI credential missing", finished=True)
+            response = await openai_provider.generate(request, openai_key)
+        else:
+            response = await local_provider.generate(request)
 
         response = response.model_copy(
             update={"request_id": str(request_id)}
@@ -246,6 +281,10 @@ async def generate(request_id, request: InferenceRequest) -> InferenceResponse:
 
         await mark_failed(499, "REQUEST_CANCELLED")
         raise
+
+    except OpenAIError as error:
+        await mark_failed(error.status, error.code)
+        raise HTTPException(error.status, str(error)) from error
 
     except httpx.TimeoutException as error:
 
@@ -266,6 +305,10 @@ async def generate(request_id, request: InferenceRequest) -> InferenceResponse:
         ) from error
 
     except Exception as error:
+
+        if isinstance(request, OpenAIInferenceRequest):
+            await mark_failed(502, "OPENAI_UNEXPECTED")
+            raise HTTPException(502, "OpenAI request failed") from None
 
         await mark_failed(500, "INTERNAL_ERROR")
 

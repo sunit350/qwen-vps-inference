@@ -10,6 +10,7 @@ from sqlalchemy import (
     Uuid,
     func,
     false,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -56,6 +57,11 @@ class UserLimit(Base):
         CheckConstraint(
             "max_output_tokens >= 1",
             name="ck_max_output_tokens",
+        ),
+        CheckConstraint(
+            "openai_daily_request_limit >= 0 AND openai_monthly_request_limit >= 0 "
+            "AND openai_daily_token_limit >= 0 AND openai_monthly_token_limit >= 0",
+            name="ck_openai_quotas_nonnegative",
         ),
     )
 
@@ -126,6 +132,13 @@ class UserLimit(Base):
         server_default=false(),
         nullable=False,
     )
+    openai_allowed_models: Mapped[list[str]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb"),
+    )
+    openai_daily_request_limit: Mapped[int] = mapped_column(Integer, server_default="20")
+    openai_monthly_request_limit: Mapped[int] = mapped_column(Integer, server_default="100")
+    openai_daily_token_limit: Mapped[int] = mapped_column(Integer, server_default="10000")
+    openai_monthly_token_limit: Mapped[int] = mapped_column(Integer, server_default="50000")
 
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

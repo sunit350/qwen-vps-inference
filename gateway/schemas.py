@@ -1,6 +1,7 @@
+from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class GenerationParameters(BaseModel):
@@ -17,6 +18,25 @@ class InferenceRequest(BaseModel):
     parameters: GenerationParameters = Field(
         default_factory=GenerationParameters
     )
+
+
+class OpenAIGenerationParameters(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_tokens: int = Field(default=256, strict=True, ge=16, le=2048)
+    reasoning_effort: Literal["none", "low", "medium"] = "none"
+
+
+class OpenAIInferenceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider: Literal["openai"]
+    model: str = Field(min_length=1, max_length=200)
+    prompt: str = Field(min_length=1, max_length=10000)
+    parameters: OpenAIGenerationParameters = Field(default_factory=OpenAIGenerationParameters)
+
+
+InferenceInput = InferenceRequest | OpenAIInferenceRequest
 
 
 class TokenUsage(BaseModel):
@@ -47,6 +67,11 @@ class InferenceResponse(BaseModel):
     provider: str
     model: str
     answer: str
-    parameters: GenerationParameters
+    parameters: GenerationParameters | OpenAIGenerationParameters
     usage: TokenUsage
     metrics: InferenceMetrics
+
+
+class OpenAIInferenceResponse(InferenceResponse):
+    estimated_cost_usd: Decimal | None
+    provider_status: Literal["completed", "incomplete"]

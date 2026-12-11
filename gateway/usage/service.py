@@ -13,8 +13,9 @@ from database.models.usage_event import (
 )
 
 from gateway.schemas import (
-    InferenceRequest,
+    InferenceInput,
     InferenceResponse,
+    OpenAIInferenceResponse,
     is_valid_token_usage,
 )
 
@@ -24,7 +25,7 @@ def start_usage_event(
     db: Session,
     user_id: uuid.UUID,
     api_key_id: uuid.UUID | None,
-    request: InferenceRequest,
+    request: InferenceInput,
     admitted_at: datetime,
     reserved_input_tokens: int,
     reserved_output_tokens: int,
@@ -121,6 +122,8 @@ def complete_usage_event(
             event.input_tokens = usage.input_tokens
             event.output_tokens = usage.output_tokens
             event.total_tokens = usage.total_tokens
+            if isinstance(response, OpenAIInferenceResponse):
+                event.estimated_cost_usd = response.estimated_cost_usd
 
             if (
                 usage.input_tokens

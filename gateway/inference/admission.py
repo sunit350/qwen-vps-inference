@@ -10,26 +10,30 @@ from sqlalchemy.orm import Session
 from database.connection import SessionLocal
 from database.models import InferenceAttempt
 from gateway.auth.inference_auth import AuthContext, validate_inference_credential
+from gateway.providers.openai import OPENAI_PROVIDER
 from gateway.quotas.service import lock_user_quota, validate_inference_permissions
 from gateway.registry.service import lock_inference_model, validate_model_output
-from gateway.schemas import InferenceRequest
+from gateway.schemas import InferenceInput
 
 
 LOCAL_GLOBAL_CONCURRENCY = int(os.getenv("LOCAL_GLOBAL_CONCURRENCY", "1"))
+OPENAI_GLOBAL_CONCURRENCY = int(os.getenv("OPENAI_GLOBAL_CONCURRENCY", "1"))
 if LOCAL_GLOBAL_CONCURRENCY < 0:
     raise ValueError("LOCAL_GLOBAL_CONCURRENCY must be non-negative")
+if OPENAI_GLOBAL_CONCURRENCY < 0:
+    raise ValueError("OPENAI_GLOBAL_CONCURRENCY must be non-negative")
 
 RPM_WINDOW = timedelta(seconds=60)
 
 
-def lock_local_admission(db: Session) -> None:
+def lock_admission(db: Session) -> None:
     # Shared by every gateway worker connected to this database.
     db.execute(select(func.pg_advisory_xact_lock(834619204572)))
 
 
-def admit_attempt(attempt_id: UUID, auth: AuthContext, request: InferenceRequest) -> int:
+def admit_attempt(attempt_id: UUID, auth: AuthContext, request: InferenceInput) -> int:
     with SessionLocal.begin() as db:
-        lock_local_admission(db)
+        lock_admission(db)
         model = lock_inference_model(db, request.provider, request.model)
         limits = lock_user_quota(db, auth.user_id)
         validate_inference_permissions(db, auth, request)
@@ -68,17 +72,26 @@ def admit_attempt(attempt_id: UUID, auth: AuthContext, request: InferenceRequest
             raise HTTPException(429, "User inference concurrency limit reached")
 
         global_active = db.scalar(
-            select(func.count()).select_from(InferenceAttempt).where(active)
+            select(func.count()).select_from(InferenceAttempt).where(
+                active, InferenceAttempt.provider == request.provider,
+            )
         )
-        if global_active >= LOCAL_GLOBAL_CONCURRENCY:
-            raise HTTPException(429, "Local inference concurrency limit reached")
+        global_limit, backend = (
+            (OPENAI_GLOBAL_CONCURRENCY, "OpenAI")
+            if request.provider == OPENAI_PROVIDER
+            else (LOCAL_GLOBAL_CONCURRENCY, "Local")
+        )
+        if global_active >= global_limit:
+            raise HTTPException(429, f"{backend} inference concurrency limit reached")
 
         db.execute(
             delete(InferenceAttempt).where(
                 owned, ~active, InferenceAttempt.started_at <= cutoff
             )
         )
-        db.add(InferenceAttempt(id=attempt_id, user_id=auth.user_id, started_at=now))
+        db.add(InferenceAttempt(
+            id=attempt_id, user_id=auth.user_id, provider=request.provider, started_at=now,
+        ))
         return model.context_tokens
 
 

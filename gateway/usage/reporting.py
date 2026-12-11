@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from database.models import InferenceAttempt, RequestStatus, UsageEvent, UserLimit
 from gateway.inference.admission import RPM_WINDOW
+from gateway.providers.openai import OPENAI_PROVIDER
 from gateway.quotas.service import get_consumed_tokens
 from gateway.schemas import TokenUsage
 from gateway.usage.accounting import charged_token_count, quota_period_starts, valid_actual_usage
@@ -14,6 +15,7 @@ from gateway.usage.schemas import (
     HistoryFilters,
     KeyStatistics,
     ModelStatistics,
+    ProviderQuotaSnapshot,
     QuotaCounter,
     QuotaSnapshot,
     QuotaWindow,
@@ -70,6 +72,7 @@ def history(db: Session, filters: HistoryFilters, user_id: UUID | None) -> Reque
         select(
             usage.request_id, usage.user_id, usage.api_key_id, usage.provider, usage.model,
             usage.status, usage.http_status, usage.error_code, usage.started_at, usage.completed_at,
+            usage.estimated_cost_usd,
             case((valid_actual_usage(), usage.input_tokens)).label("actual_input"),
             case((valid_actual_usage(), usage.output_tokens)).label("actual_output"),
             case((valid_actual_usage(), usage.total_tokens)).label("actual_total"),
@@ -133,6 +136,8 @@ def _summary_columns():
         func.count(latency).label("latency_samples"),
         func.avg(throughput).label("average_tokens_per_second"),
         func.count(throughput).label("throughput_samples"),
+        func.sum(usage.estimated_cost_usd).label("estimated_cost_usd"),
+        func.count(usage.estimated_cost_usd).label("cost_samples"),
     )
 
 
@@ -181,11 +186,14 @@ def _quota_snapshot(db: Session, user_id: UUID, as_of: datetime) -> QuotaSnapsho
     if limits is None:
         return None
 
-    def window(start, resets_at, request_limit, token_limit):
-        requests = db.scalar(select(func.count()).select_from(UsageEvent).where(
+    def window(start, resets_at, request_limit, token_limit, provider=None):
+        query = select(func.count()).select_from(UsageEvent).where(
             UsageEvent.user_id == user_id, UsageEvent.started_at >= start,
-        ))
-        tokens = get_consumed_tokens(db, user_id, start)
+        )
+        if provider is not None:
+            query = query.where(UsageEvent.provider == provider)
+        requests = db.scalar(query)
+        tokens = get_consumed_tokens(db, user_id, start, provider)
         return QuotaWindow(
             start=start, resets_at=resets_at,
             requests=_counter(request_limit, requests), tokens=_counter(token_limit, tokens),
@@ -205,4 +213,14 @@ def _quota_snapshot(db: Session, user_id: UUID, as_of: datetime) -> QuotaSnapsho
         rolling_requests=_counter(limits.requests_per_minute, rolling),
         concurrent_requests=_counter(limits.max_concurrent_requests, active),
         max_output_tokens=limits.max_output_tokens,
+        openai=ProviderQuotaSnapshot(
+            daily=window(
+                day, day + timedelta(days=1), limits.openai_daily_request_limit,
+                limits.openai_daily_token_limit, OPENAI_PROVIDER,
+            ),
+            monthly=window(
+                month, next_month, limits.openai_monthly_request_limit,
+                limits.openai_monthly_token_limit, OPENAI_PROVIDER,
+            ),
+        ),
     )

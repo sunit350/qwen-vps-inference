@@ -12,14 +12,15 @@ from sqlalchemy import select, func
 
 from database.models.usage_event import UsageEvent
 from gateway.auth.inference_auth import AuthContext
-from gateway.schemas import InferenceRequest
+from gateway.providers.openai import OPENAI_PROVIDER
+from gateway.schemas import InferenceInput
 from gateway.usage.accounting import charged_token_count, quota_period_starts
 
 
 def validate_inference_permissions(
     db: Session,
     auth: AuthContext,
-    request: InferenceRequest,
+    request: InferenceInput,
 ) -> None:
 
     user = db.get(User, auth.user_id)
@@ -44,15 +45,18 @@ def validate_inference_permissions(
             detail="User limits are not configured",
         )
 
-    if request.provider != "local":
-
+    allowed_models = limits.allowed_models
+    if request.provider == OPENAI_PROVIDER:
+        if auth.auth_method != "session":
+            raise HTTPException(403, "OpenAI inference requires a gateway session")
         if not limits.allow_external_providers:
             raise HTTPException(
                 status_code=403,
                 detail="External providers are restricted",
             )
+        allowed_models = limits.openai_allowed_models
 
-    if request.model not in limits.allowed_models:
+    if request.model not in allowed_models:
         raise HTTPException(
             status_code=403,
             detail="Access to this model is restricted",
@@ -114,48 +118,45 @@ def validate_request_quotas(
     user_id,
     limits: UserLimit,
     admitted_at: datetime,
+    provider: str | None = None,
 ) -> None:
 
     day_start, month_start = quota_period_starts(admitted_at)
+    scoped = select(func.count()).select_from(UsageEvent).where(UsageEvent.user_id == user_id)
+    daily_limit = limits.daily_request_limit
+    monthly_limit = limits.monthly_request_limit
+    prefix = ""
+    if provider == OPENAI_PROVIDER:
+        scoped = scoped.where(UsageEvent.provider == provider)
+        daily_limit = limits.openai_daily_request_limit
+        monthly_limit = limits.openai_monthly_request_limit
+        prefix = "OpenAI "
 
-    daily_requests = db.scalar(
-        select(func.count())
-        .select_from(UsageEvent)
-        .where(
-            UsageEvent.user_id == user_id,
-            UsageEvent.started_at >= day_start,
-        )
-    ) or 0
+    daily_requests = db.scalar(scoped.where(UsageEvent.started_at >= day_start)) or 0
 
-    if daily_requests >= limits.daily_request_limit:
+    if daily_requests >= daily_limit:
         raise HTTPException(
             status_code=429,
-            detail="Daily request quota exceeded",
+            detail=f"{prefix}Daily request quota exceeded",
         )
 
-    monthly_requests = db.scalar(
-        select(func.count())
-        .select_from(UsageEvent)
-        .where(
-            UsageEvent.user_id == user_id,
-            UsageEvent.started_at >= month_start,
-        )
-    ) or 0
+    monthly_requests = db.scalar(scoped.where(UsageEvent.started_at >= month_start)) or 0
 
-    if monthly_requests >= limits.monthly_request_limit:
+    if monthly_requests >= monthly_limit:
         raise HTTPException(
             status_code=429,
-            detail="Monthly request quota exceeded",
+            detail=f"{prefix}Monthly request quota exceeded",
         )
 def get_consumed_tokens(
     db: Session,
     user_id,
     period_start: datetime,
+    provider: str | None = None,
 ) -> int | None:
 
     charged_tokens = charged_token_count()
 
-    consumed, unknown = db.execute(
+    query = (
         select(
             func.coalesce(func.sum(charged_tokens), 0),
             func.count().filter(charged_tokens.is_(None)),
@@ -164,7 +165,10 @@ def get_consumed_tokens(
             UsageEvent.user_id == user_id,
             UsageEvent.started_at >= period_start,
         )
-    ).one()
+    )
+    if provider is not None:
+        query = query.where(UsageEvent.provider == provider)
+    consumed, unknown = db.execute(query).one()
 
     return None if unknown else int(consumed)
 
@@ -174,6 +178,7 @@ def validate_token_quotas(
     limits: UserLimit,
     reserved_total_tokens: int,
     admitted_at: datetime,
+    provider: str | None = None,
 ) -> None:
 
     if reserved_total_tokens <= 0:
@@ -182,33 +187,42 @@ def validate_token_quotas(
         )
 
     day_start, month_start = quota_period_starts(admitted_at)
+    daily_limit = limits.daily_token_limit
+    monthly_limit = limits.monthly_token_limit
+    prefix = ""
+    if provider == OPENAI_PROVIDER:
+        daily_limit = limits.openai_daily_token_limit
+        monthly_limit = limits.openai_monthly_token_limit
+        prefix = "OpenAI "
 
     daily_tokens = get_consumed_tokens(
         db=db,
         user_id=user_id,
         period_start=day_start,
+        provider=provider,
     )
 
     if (
         daily_tokens is None or daily_tokens + reserved_total_tokens
-        > limits.daily_token_limit
+        > daily_limit
     ):
         raise HTTPException(
             status_code=429,
-            detail="Daily token quota exceeded",
+            detail=f"{prefix}Daily token quota exceeded",
         )
 
     monthly_tokens = get_consumed_tokens(
         db=db,
         user_id=user_id,
         period_start=month_start,
+        provider=provider,
     )
 
     if (
         monthly_tokens is None or monthly_tokens + reserved_total_tokens
-        > limits.monthly_token_limit
+        > monthly_limit
     ):
         raise HTTPException(
             status_code=429,
-            detail="Monthly token quota exceeded",
+            detail=f"{prefix}Monthly token quota exceeded",
         )

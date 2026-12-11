@@ -186,6 +186,8 @@ def test_usage_totals_groups_and_private_fields(authenticated_user, created_api_
         "latency_samples": 2,
         "average_tokens_per_second": 12,
         "throughput_samples": 1,
+        "estimated_cost_usd": None,
+        "cost_samples": 0,
     }
     assert result["more_models"] and result["more_api_keys"]
     assert result["by_api_key"][0]["api_key_id"] is None

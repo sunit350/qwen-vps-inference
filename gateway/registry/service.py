@@ -5,23 +5,29 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from database.models import RegisteredModel, UserLimit
+from gateway.providers.openai import OPENAI_PROVIDER
 from gateway.registry.schemas import ModelCatalog, ModelInfo, RegistryUpdate
 
 
 LOCAL_PROVIDER = "local"
 
 
-def catalog(db: Session, user_id) -> ModelCatalog:
-    models = list_registry(db, LOCAL_PROVIDER)
+def catalog(db: Session, user_id, *, session_auth: bool = True) -> ModelCatalog:
+    models = list_registry(db)
     limits = db.get(UserLimit, user_id)
-    allowed = set(limits.allowed_models) if limits else set()
+    allowed = {}
+    if limits is not None:
+        allowed[LOCAL_PROVIDER] = set(limits.allowed_models)
+        if limits.allow_external_providers and session_auth:
+            allowed[OPENAI_PROVIDER] = set(limits.openai_allowed_models)
     return ModelCatalog(
         available_tasks={
-            model.task_alias: model.model_id for model in models if model.task_alias is not None
+            model.task_alias: model.model_id for model in models
+            if model.provider == LOCAL_PROVIDER and model.task_alias is not None
         },
         models=[
             ModelInfo.model_validate(model) for model in models
-            if model.enabled and model.available and model.model_id in allowed
+            if model.enabled and model.available and model.model_id in allowed.get(model.provider, ())
         ],
     )
 
@@ -45,7 +51,7 @@ def lock_inference_model(db: Session, provider: str, model_id: str) -> Registere
         .with_for_update(read=True)
     )
     if model is None:
-        raise HTTPException(400, "Unsupported local model")
+        raise HTTPException(400, f"Unsupported {provider} model")
     if not model.enabled:
         raise HTTPException(403, "Model is disabled")
     if not model.available:

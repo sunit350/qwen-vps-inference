@@ -1,4 +1,5 @@
 from datetime import datetime
+from decimal import Decimal
 from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
@@ -61,6 +62,7 @@ class RequestRecord(BaseModel):
     tokens_per_second: float | None
     time_to_first_token_ms: float | None
     model_load_time_ms: float | None
+    estimated_cost_usd: Decimal | None
 
 
 class RequestHistory(BaseModel):
@@ -85,6 +87,8 @@ class UsageSummary(BaseModel):
     latency_samples: int
     average_tokens_per_second: float | None
     throughput_samples: int
+    estimated_cost_usd: Decimal | None
+    cost_samples: int
 
 
 class ModelStatistics(BaseModel):
@@ -111,12 +115,18 @@ class QuotaWindow(BaseModel):
     tokens: QuotaCounter
 
 
+class ProviderQuotaSnapshot(BaseModel):
+    daily: QuotaWindow
+    monthly: QuotaWindow
+
+
 class QuotaSnapshot(BaseModel):
     daily: QuotaWindow
     monthly: QuotaWindow
     rolling_requests: QuotaCounter
     concurrent_requests: QuotaCounter
     max_output_tokens: int
+    openai: ProviderQuotaSnapshot
 
 
 class UsageStatistics(BaseModel):
