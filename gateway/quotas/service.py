@@ -6,16 +6,14 @@ from database.models import (
     UserStatus,
     UserLimit,
 )
-from datetime import datetime, timezone
+from datetime import datetime
 
-from sqlalchemy import BigInteger, select, func, case
+from sqlalchemy import select, func
 
-from database.models.usage_event import (
-    UsageEvent,
-    RequestStatus,
-)
+from database.models.usage_event import UsageEvent
 from gateway.auth.inference_auth import AuthContext
 from gateway.schemas import InferenceRequest
+from gateway.usage.accounting import charged_token_count, quota_period_starts
 
 
 def validate_inference_permissions(
@@ -118,16 +116,7 @@ def validate_request_quotas(
     admitted_at: datetime,
 ) -> None:
 
-    now = admitted_at.astimezone(timezone.utc)
-
-    day_start = now.replace(
-        hour=0,
-        minute=0,
-        second=0,
-        microsecond=0,
-    )
-
-    month_start = day_start.replace(day=1)
+    day_start, month_start = quota_period_starts(admitted_at)
 
     daily_requests = db.scalar(
         select(func.count())
@@ -164,19 +153,7 @@ def get_consumed_tokens(
     period_start: datetime,
 ) -> int | None:
 
-    valid_actual = (
-        (UsageEvent.status == RequestStatus.SUCCESS)
-        & (UsageEvent.input_tokens > 0)
-        & (UsageEvent.output_tokens >= 0)
-        & (
-            UsageEvent.total_tokens
-            == UsageEvent.input_tokens.cast(BigInteger) + UsageEvent.output_tokens
-        )
-    )
-    charged_tokens = case(
-        (valid_actual, UsageEvent.total_tokens),
-        else_=func.nullif(UsageEvent.reserved_total_tokens, 0),
-    )
+    charged_tokens = charged_token_count()
 
     consumed, unknown = db.execute(
         select(
@@ -204,16 +181,7 @@ def validate_token_quotas(
             "Token reservation must be positive"
         )
 
-    now = admitted_at.astimezone(timezone.utc)
-
-    day_start = now.replace(
-        hour=0,
-        minute=0,
-        second=0,
-        microsecond=0,
-    )
-
-    month_start = day_start.replace(day=1)
+    day_start, month_start = quota_period_starts(admitted_at)
 
     daily_tokens = get_consumed_tokens(
         db=db,

@@ -13,6 +13,8 @@ from gateway.registry.router import router as registry_router
 from gateway.registry.schemas import ModelCatalog
 from gateway.registry.service import catalog, resolve_local_alias
 from gateway.schemas import GenerationParameters, InferenceRequest, InferenceResponse
+from gateway.usage.router import admin_router as admin_usage_router
+from gateway.usage.router import router as usage_router
 
 from gateway.auth.inference_auth import (
     AuthContext,
@@ -24,6 +26,8 @@ app.include_router(auth_router)
 app.include_router(admin_router)
 app.include_router(api_keys_router)
 app.include_router(registry_router)
+app.include_router(usage_router)
+app.include_router(admin_usage_router)
 
 
 class ChatRequest(BaseModel):

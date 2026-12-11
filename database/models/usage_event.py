@@ -52,6 +52,12 @@ class UsageEvent(Base):
             "ix_usage_user_started",
             "user_id",
             "started_at",
+            "request_id",
+        ),
+        Index(
+            "ix_usage_started_request",
+            "started_at",
+            "request_id",
         ),
         Index(
             "ix_usage_model_started",
