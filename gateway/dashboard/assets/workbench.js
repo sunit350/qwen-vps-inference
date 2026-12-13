@@ -1,4 +1,5 @@
-import { action, api, badge, card, date, el, field, form, input, muted, number, pager, query, row, select, table } from "./ui.js";
+import { action, api, badge, button, card, date, el, field, form, input, muted, number, pager, query, row, select, table } from "./ui.js";
+import { chatPrompt, loadChat, saveChat, streamChat } from "./chat.js";
 
 export async function usage(context) {
   const summaryBox = el("div", { class: "stack" });
@@ -91,12 +92,25 @@ export async function infer(context) {
   const maxTokens = input("max_tokens", "number", { required: true, min: 1 });
   const prompt = el("textarea", { name: "prompt", required: true, maxlength: 10000 });
   const key = input("key", "password", { autocomplete: "off", spellcheck: "false" });
-  const keyField = field("OpenAI API key", key);
+  const keyField = el("div", { class: "stack" }, field("Your OpenAI API key", key),
+    muted("OpenAI bills your account. The key stays in this form until you switch models or leave Chat."));
   const temperature = input("temperature", "number", { min: 0, max: 2, step: "any", value: 0.2 });
   const temperatureField = field("Temperature", temperature);
   const effort = select("reasoning_effort", [["none", "None"], ["low", "Low"], ["medium", "Medium"]]);
   const effortField = field("Reasoning", effort);
-  const output = card("Response", muted("Submit a prompt to run inference."));
+  const transcript = el("div", { class: "chat-log stack", role: "log", "aria-label": "Conversation" });
+  const clear = button("Clear conversation", { class: "secondary" });
+  let history = [];
+  const storageKey = (model) => `workbench-chat:${context.profile.user_id}:${model.provider}:${model.model_id}`;
+  function renderHistory() {
+    transcript.replaceChildren(...history.flatMap(({ message, answer }) => [
+      el("article", { class: "chat-message chat-user" }, el("h3", {}, "You"), el("pre", {}, message)),
+      el("article", { class: "chat-message" }, el("h3", {}, "Assistant"), el("pre", {}, answer)),
+    ]));
+    if (!history.length) transcript.append(muted("Send a message to start the conversation."));
+    transcript.scrollTop = transcript.scrollHeight;
+    clear.disabled = !history.length;
+  }
   function modelChanged() {
     const model = models[Number(choice.value)];
     const external = model.provider === "openai";
@@ -108,30 +122,62 @@ export async function infer(context) {
     maxTokens.min = external ? 16 : 1;
     maxTokens.max = model.max_output_tokens ?? 2048;
     maxTokens.value = Math.min(256, Number(maxTokens.max));
+    history = loadChat(storageKey(model));
+    renderHistory();
   }
   choice.addEventListener("change", modelChanged);
+  clear.addEventListener("click", () => {
+    history = [];
+    saveChat(storageKey(models[Number(choice.value)]), history);
+    renderHistory();
+    prompt.focus();
+  });
   modelChanged();
-  const request = form(context, "Run inference", async (values) => {
+  const request = form(context, "Send message", async (values) => {
     const model = models[Number(values.get("model"))];
     const external = model.provider === "openai";
-    const headers = external ? { "X-OpenAI-API-Key": key.value } : {};
-    key.value = "";
+    const headers = external ? { "X-OpenAI-API-Key": key.value.trim() } : {};
+    const message = values.get("prompt").trim();
+    if (!message) return;
+    const outputTokens = Number(values.get("max_tokens"));
     const requestBody = {
-      model: model.model_id, provider: model.provider, prompt: values.get("prompt"),
-      parameters: { max_tokens: Number(values.get("max_tokens")), ...(external
+      model: model.model_id, provider: model.provider,
+      prompt: chatPrompt(history, message, model.context_tokens, outputTokens),
+      parameters: { max_tokens: outputTokens, ...(external
         ? { reasoning_effort: values.get("reasoning_effort") } : { temperature: Number(values.get("temperature")) }) },
     };
-    output.replaceChildren(el("h2", {}, "Response"), muted("Inference in progress…"));
+    const answer = el("pre", {}, "Waiting for response…");
+    const metrics = muted("");
+    transcript.append(el("article", { class: "chat-message chat-user" }, el("h3", {}, "You"), el("pre", {}, message)),
+      el("article", { class: "chat-message" }, el("h3", {}, "Assistant"), answer, metrics));
+    transcript.scrollTop = transcript.scrollHeight;
+    choice.disabled = clear.disabled = prompt.disabled = true;
     try {
-      const result = await api("/v1/inference", { method: "POST", body: requestBody, headers });
+      const result = external
+        ? await api("/v1/inference", { method: "POST", body: requestBody, headers })
+        : await streamChat(requestBody, (text) => {
+          if (!context.active()) return;
+          answer.textContent = text;
+          transcript.scrollTop = transcript.scrollHeight;
+        });
+      const reply = result.answer || "The model returned no visible text.";
+      history = [...history, { message, answer: reply }].slice(-12);
+      saveChat(storageKey(model), history);
       if (!context.active()) return;
-      output.replaceChildren(el("h2", {}, "Response"), el("pre", {}, result.answer || "The model returned no visible text."),
-        muted(`Actual tokens ${number(result.usage.total_tokens)} · Latency ${number(result.metrics.total_latency_ms)} ms`));
+      answer.textContent = reply;
+      metrics.textContent = `Actual tokens ${number(result.usage.total_tokens)} · Latency ${number(result.metrics.total_latency_ms)} ms`;
+      prompt.value = "";
+      transcript.scrollTop = transcript.scrollHeight;
     } catch (error) {
-      if (context.active()) output.replaceChildren(el("h2", {}, "Response"), muted("Inference failed."));
+      if (context.active()) renderHistory();
       throw error;
+    } finally {
+      choice.disabled = prompt.disabled = false;
+      clear.disabled = !history.length;
+      if (context.active()) prompt.focus();
     }
   }, row(field("Model", choice), field("Maximum output tokens", maxTokens), temperatureField, effortField),
-  keyField, field("Prompt", prompt));
-  context.view.append(card("Run model", request), output);
+  keyField, field("Message", prompt));
+  context.view.append(card("Conversation", muted("Recent messages stay in this tab, separately for each model."),
+    row(clear, el("a", { href: "#api-keys" }, "Manage hosted API keys")), transcript, request));
 }

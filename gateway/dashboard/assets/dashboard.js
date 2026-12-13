@@ -1,7 +1,8 @@
 import { action, api, card, el, field, form, input, muted, row } from "./ui.js";
-import { infer, usage } from "./workbench.js";
+import { infer, usage } from "./workbench.js?v=2";
 import { experiments } from "./experiments.js";
-import { audit, registry, users } from "./admin.js";
+import { apiKeys } from "./api-keys.js?v=3";
+import { audit, historyCleanup, registry, users } from "./admin.js?v=2";
 
 const view = document.querySelector("#view");
 const navigation = document.querySelector("#navigation");
@@ -11,11 +12,13 @@ const pageContext = document.querySelector("#page-context");
 const notice = document.querySelector("#notice");
 const pages = {
   usage: ["Usage", "Review inference activity, token accounting, and current limits.", usage],
-  inference: ["Inference", "Run a prompt against a model available to your account.", infer],
+  inference: ["Chat", "Continue a conversation with a model available to your account.", infer],
   experiments: ["Experiments", "Compare models and settings across repeat trials.", experiments],
+  "api-keys": ["API keys", "Create and revoke keys for hosted model requests.", apiKeys],
   security: ["Account security", "Change your password or end all active sessions.", security],
   models: ["Model registry", "Set model availability and token limits.", registry, true],
   users: ["Users and quotas", "Review approvals and manage access and workload limits.", users, true],
+  "history-cleanup": ["History cleanup", "Preview and delete old inference request records.", historyCleanup, true],
   audit: ["Audit log", "Review changes made by administrators.", audit, true],
 };
 let profile = null;

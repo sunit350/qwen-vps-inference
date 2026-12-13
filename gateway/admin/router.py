@@ -276,8 +276,10 @@ def modify_limits(
 )
 def admin_list_api_keys(
     user_id: uuid.UUID,
+    response: Response,
     db: Session = Depends(get_db),
 ):
+    response.headers["Cache-Control"] = "private, no-store"
 
     keys = db.scalars(
         select(APIKey)

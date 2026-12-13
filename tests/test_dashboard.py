@@ -1,4 +1,7 @@
-from database.models import RegisteredModel
+from datetime import datetime, timedelta, timezone
+from uuid import UUID, uuid4
+
+from database.models import InferenceAttempt, RegisteredModel, RequestStatus, UsageEvent
 from gateway.inference.service import local_provider
 from tests.test_inference_integration import MODEL, update_limits
 from tests.test_model_registry import ALIASES, restore_registry
@@ -11,7 +14,8 @@ def test_dashboard_shell_and_assets_are_same_origin(client):
     assert "Skip to content" in response.text
     assert response.headers["Cache-Control"] == "no-store"
     assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
-    for asset in ("dashboard.js", "dashboard.css", "ui.js", "workbench.js", "admin.js", "experiments.js"):
+    for asset in ("dashboard.js", "dashboard.css", "ui.js", "workbench.js", "chat.js", "admin.js",
+                  "experiments.js", "api-keys.js"):
         assert client.get(f"/dashboard/assets/{asset}").status_code == 200
     assert client.get("/dashboard/assets/../router.py").status_code == 404
     assert client.get("/usage/statistics").status_code == 401
@@ -100,3 +104,67 @@ def test_model_access_editor_can_distinguish_selectable_models(
 
     catalog = authenticated_user.get("/models").json()
     assert {row["model_id"] for row in catalog["models"] if row["provider"] == "local"} == {MODEL}
+
+
+def test_admin_can_list_and_revoke_user_keys(admin_client, authenticated_user, approved_user, created_api_key):
+    path = f'/admin/users/{approved_user["user_id"]}/api-keys'
+    assert authenticated_user.get(path).status_code == 403
+    response = admin_client.get(path)
+    assert response.status_code == 200 and response.headers["Cache-Control"] == "private, no-store"
+    key, = response.json()["keys"]
+    assert key["id"] == created_api_key["id"]
+    assert "api_key" not in key
+    revoke = f'/admin/api-keys/{key["id"]}'
+    assert authenticated_user.delete(revoke).status_code == 403
+    assert admin_client.delete(revoke).json()["is_active"] is False
+    assert authenticated_user.get("/models", headers={
+        "Authorization": f'Bearer {created_api_key["api_key"]}',
+    }).status_code == 401
+    audit = admin_client.get("/admin/audit", params={"target_user_id": approved_user["user_id"]}).json()
+    assert audit["items"][0]["action"] == "api_key.revoked"
+
+
+def test_history_cleanup_only_deletes_finalized_old_usage(
+    admin_client, authenticated_user, approved_user, integration_db,
+):
+    user_id = UUID(approved_user["user_id"])
+    start = datetime(2001, 2, 1, tzinfo=timezone.utc)
+    end = start + timedelta(hours=1)
+    old, running, unresolved, boundary, current = [uuid4() for _ in range(5)]
+    for request_id, started_at, status in (
+        (old, start, RequestStatus.SUCCESS),
+        (running, start, RequestStatus.RUNNING),
+        (unresolved, start, RequestStatus.FAILED),
+        (boundary, end, RequestStatus.SUCCESS),
+        (current, datetime.now(timezone.utc), RequestStatus.SUCCESS),
+    ):
+        integration_db.add(UsageEvent(
+            request_id=request_id, user_id=user_id, started_at=started_at, status=status,
+            provider="local", model=MODEL,
+        ))
+    integration_db.add(InferenceAttempt(id=unresolved, user_id=user_id, started_at=start, provider="local"))
+    integration_db.commit()
+    path = "/admin/usage/history-cleanup"
+    window = {"start": start.isoformat(), "before": end.isoformat()}
+    try:
+        assert authenticated_user.post(path + "/preview", json=window).status_code == 403
+        assert authenticated_user.post(path, json=window).status_code == 403
+        assert admin_client.post(path, json={**window, "before": datetime.now(timezone.utc).isoformat()}).status_code == 422
+        assert admin_client.post(path + "/preview", json=window).json() == {"eligible": 1}
+        assert integration_db.get(UsageEvent, old) is not None
+        integration_db.rollback()
+        assert admin_client.post(path, json=window).json() == {"deleted": 1}
+        assert admin_client.post(path, json=window).json() == {"deleted": 0}
+        assert integration_db.get(UsageEvent, old) is None
+        assert all(integration_db.get(UsageEvent, key) is not None
+                   for key in (running, unresolved, boundary, current))
+        logs = admin_client.get("/admin/audit", params={"limit": 10}).json()["items"]
+        assert any(row["action"] == "usage.history_deleted" and row["new_values"]["deleted"] == 1 for row in logs)
+    finally:
+        integration_db.rollback()
+        for model, ids in ((InferenceAttempt, [unresolved]), (UsageEvent, [running, unresolved, boundary, current, old])):
+            for key in ids:
+                row = integration_db.get(model, key)
+                if row is not None:
+                    integration_db.delete(row)
+        integration_db.commit()

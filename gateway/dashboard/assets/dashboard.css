@@ -77,6 +77,9 @@ meter { width: 100%; height: 1.2rem; accent-color: var(--accent); }
 meter::-webkit-meter-optimum-value { background: var(--accent); }
 meter::-moz-meter-bar { background: var(--accent); }
 pre { margin: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-log { max-height: 55vh; overflow-y: auto; padding: .25rem; }
+.chat-message { min-width: 0; display: grid; gap: .35rem; padding: .7rem .85rem; border-radius: .65rem; background: #f3f4fa; }
+.chat-user { margin-inline-start: clamp(0rem, 8vw, 4rem); background: var(--soft); }
 .auth { max-width: 35rem; }
 @media (max-width: 760px) {
   .shell { display: block; }

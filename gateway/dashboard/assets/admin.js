@@ -1,4 +1,5 @@
 import { action, api, badge, card, date, el, field, form, input, muted, number, pager, query, row, select, table } from "./ui.js";
+import { keyTable } from "./api-keys.js?v=3";
 
 export async function registry(context) {
   const contents = el("div", { class: "stack" });
@@ -79,6 +80,9 @@ export async function users(context) {
           user.role !== "admin" ? action(context, "Quotas", () => edit(user), {
             class: "secondary", "aria-label": `Quotas for ${user.email}`,
           }) : null,
+          user.role !== "admin" ? action(context, "API keys", () => manageKeys(user), {
+            class: "secondary", "aria-label": `API keys for ${user.email}`,
+          }) : null,
           action(context, "Usage", () => context.showUsage(user), {
             class: "secondary", "aria-label": `Usage for ${user.email}`,
           }),
@@ -89,6 +93,19 @@ export async function users(context) {
     );
   }
   let editorRevision = 0;
+  async function manageKeys(user) {
+    const ticket = ++editorRevision;
+    const { keys } = await api(`/admin/users/${user.user_id}/api-keys`);
+    if (!context.active() || ticket !== editorRevision) return;
+    editor.replaceChildren(card(`API keys for ${user.email}`, keyTable(context, keys, async (key) => {
+      await api(`/admin/api-keys/${key.id}`, { method: "DELETE" });
+      if (ticket === editorRevision) {
+        await manageKeys(user);
+        context.report(`Revoked ${key.name}.`);
+      }
+    })));
+  }
+
   async function edit(user) {
     const ticket = ++editorRevision;
     const route = `/admin/users/${user.user_id}/limits`;
@@ -150,6 +167,38 @@ export async function users(context) {
     heading.focus();
   }
   await load();
+}
+
+export function historyCleanup(context) {
+  const result = el("div", { class: "stack", "aria-live": "polite" });
+  let revision = 0;
+  const filters = form(context, "Preview deletion", async (values) => {
+    const ticket = ++revision;
+    result.replaceChildren();
+    const start = new Date(values.get("start"));
+    const before = new Date(values.get("before"));
+    if (!(start < before)) throw new Error("Choose an end after the start.");
+    const body = { start: start.toISOString(), before: before.toISOString() };
+    const path = "/admin/usage/history-cleanup";
+    const { eligible } = await api(`${path}/preview`, { method: "POST", body });
+    if (!context.active() || ticket !== revision) return;
+    result.replaceChildren(el("p", {}, `${eligible} eligible requests from ${start.toLocaleString()} to before ${before.toLocaleString()}.`),
+      eligible ? form(context, "Permanently delete requests", async () => {
+        if (ticket !== revision) return;
+        const { deleted } = await api(path, { method: "POST", body });
+        if (!context.active() || ticket !== revision) return;
+        result.replaceChildren(el("p", {}, `Deleted ${deleted} requests.`));
+      }, field("I confirm permanent deletion for this date range", input("confirm", "checkbox", { required: true }))) : null);
+  }, row(field("From (local time)", input("start", "datetime-local", { required: true })),
+    field("Before (local time)", input("before", "datetime-local", { required: true }))));
+  filters.addEventListener("input", () => {
+    revision += 1;
+    result.replaceChildren();
+  });
+  context.view.append(card("Delete request history",
+    muted("Choose a date and time range across all users. Cleanup preserves current UTC month usage for quotas and skips in-progress work."),
+    muted("PostgreSQL can reuse the freed space after vacuuming. Deletion does not immediately shrink database files."),
+    filters, result));
 }
 
 export async function audit(context) {
