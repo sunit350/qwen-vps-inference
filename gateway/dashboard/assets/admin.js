@@ -94,11 +94,26 @@ export async function users(context) {
     const route = `/admin/users/${user.user_id}/limits`;
     const [limits, models] = await Promise.all([api(route), api("/admin/models")]);
     if (!context.active() || ticket !== editorRevision) return;
+    const externalAccess = input("external", "checkbox", { checked: limits.allow_external_providers });
     const allowlist = (provider, key, title) => {
-      const options = new Set([...models.filter((model) => model.provider === provider).map((model) => model.model_id),
-        ...limits[key]]);
-      return el("fieldset", {}, el("legend", {}, title), [...options].map((model) =>
-        el("label", { class: "check" }, input(key, "checkbox", { value: model, checked: limits[key].includes(model) }), model)));
+      const registry = new Map(models.filter((model) => model.provider === provider)
+        .map((model) => [model.model_id, model]));
+      const options = new Set([...registry.keys(), ...limits[key]]);
+      return el("fieldset", {}, el("legend", {}, title), [...options].map((id) => {
+        const model = registry.get(id);
+        const permission = input(key, "checkbox", { value: id, checked: limits[key].includes(id) });
+        const status = el("span", { class: "muted" });
+        function updateStatus() {
+          if (!model?.available) status.textContent = "Unavailable";
+          else if (!model.enabled) status.textContent = "Disabled in registry";
+          else if (provider === "openai" && !externalAccess.checked) status.textContent = "External access off";
+          else status.textContent = permission.checked ? "Selectable" : "Available · access not granted";
+        }
+        permission.addEventListener("change", updateStatus);
+        if (provider === "openai") externalAccess.addEventListener("change", updateStatus);
+        updateStatus();
+        return el("label", { class: "check" }, permission, el("span", {}, id, " · ", status));
+      }));
     };
     const quotaForm = form(context, "Save quotas", async (values) => {
       const changes = {};
@@ -128,7 +143,7 @@ export async function users(context) {
     })))),
     el("div", { class: "split" }, allowlist("local", "allowed_models", "Allowed local models"),
       allowlist("openai", "openai_allowed_models", "Allowed OpenAI models")),
-    el("label", { class: "check" }, input("external", "checkbox", { checked: limits.allow_external_providers }),
+    el("label", { class: "check" }, externalAccess,
       "Allow external providers"), field("Reason (optional)", input("reason", "text", { maxlength: 500 })));
     const heading = el("h2", { tabindex: "-1" }, `Quotas for ${user.email}`);
     editor.replaceChildren(el("section", { class: "card" }, heading, quotaForm));

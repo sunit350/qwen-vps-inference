@@ -76,3 +76,27 @@ def test_successful_registry_sync_records_inventory_size(admin_client, restore_r
     assert entry["action"] == "registry.synchronized"
     assert entry["resource_provider"] == "local"
     assert entry["new_values"] == {"discovered_models": len(ALIASES)}
+
+
+def test_model_access_editor_can_distinguish_selectable_models(
+    admin_client, authenticated_user, approved_user, restore_registry, monkeypatch,
+):
+    unavailable = ALIASES["reasoning"]
+    disabled = ALIASES["coding"]
+    ungranted = ALIASES["advanced"]
+    update_limits(admin_client, approved_user, allowed_models=[MODEL, unavailable, disabled])
+    monkeypatch.setattr(local_provider, "list_model_ids", lambda: set(ALIASES.values()) - {unavailable})
+    assert admin_client.post("/admin/models/sync").status_code == 200
+    assert admin_client.patch(f"/admin/models/local/{disabled}", json={"enabled": False}).status_code == 200
+
+    registry = {row["model_id"]: row for row in admin_client.get("/admin/models").json()
+                if row["provider"] == "local"}
+    limits = admin_client.get(f'/admin/users/{approved_user["user_id"]}/limits').json()
+    assert set(limits["allowed_models"]) == {MODEL, unavailable, disabled}
+    assert registry[MODEL]["available"] and registry[MODEL]["enabled"]
+    assert not registry[unavailable]["available"]
+    assert registry[disabled]["available"] and not registry[disabled]["enabled"]
+    assert registry[ungranted]["available"] and registry[ungranted]["enabled"]
+
+    catalog = authenticated_user.get("/models").json()
+    assert {row["model_id"] for row in catalog["models"] if row["provider"] == "local"} == {MODEL}
