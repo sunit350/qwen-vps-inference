@@ -911,7 +911,7 @@ def test_context_window_exceeded(
     monkeypatch,
 ):
     async def large_prompt(request):
-        return 2000
+        return 4000
 
     monkeypatch.setattr(
         local_provider,
@@ -1004,7 +1004,7 @@ def test_rolling_rpm_across_keys_and_session(
     keys = [created_api_key["api_key"], second.json()["api_key"]]
 
     async def oversized(request):
-        return 2048
+        return 4096
 
     with monkeypatch.context() as patch:
         patch.setattr(local_provider, "count_input_tokens", oversized)

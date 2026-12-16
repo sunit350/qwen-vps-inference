@@ -1,8 +1,9 @@
 import hmac
 import os
+import shutil
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
 from prometheus_client.core import GaugeMetricFamily
 from sqlalchemy import func, select
@@ -10,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from database.connection import SessionLocal
 from database.models import InferenceAttempt
+from gateway.auth.dependencies import require_admin
 from gateway.inference.admission import LOCAL_GLOBAL_CONCURRENCY, OPENAI_GLOBAL_CONCURRENCY
 
 
@@ -44,6 +46,37 @@ class CapacityCollector:
 
 
 REGISTRY.register(CapacityCollector())
+
+HOST_MEMINFO = Path("/run/host-meminfo")
+HOST_APP_FILESYSTEM = Path("/run/host-app-filesystem")
+
+
+@router.get("/admin/system/resources", dependencies=[Depends(require_admin)])
+def host_resources(response: Response):
+    response.headers["Cache-Control"] = "private, no-store"
+    memory = None
+    try:
+        values = {}
+        for line in HOST_MEMINFO.read_text(encoding="ascii").splitlines():
+            name, _, value = line.partition(":")
+            if name in {"MemTotal", "MemAvailable"}:
+                amount, units = value.split()
+                if units == "kB":
+                    values[name] = int(amount) * 1024
+        total, available = values["MemTotal"], values["MemAvailable"]
+        if total > 0 and 0 <= available <= total:
+            memory = {"total_bytes": total, "used_bytes": total - available, "available_bytes": available}
+    except (OSError, ValueError, KeyError):
+        pass
+
+    disk = None
+    try:
+        usage = shutil.disk_usage(HOST_APP_FILESYSTEM)
+        if usage.total > 0:
+            disk = {"total_bytes": usage.total, "used_bytes": usage.used, "available_bytes": usage.free}
+    except OSError:
+        pass
+    return {"memory": memory, "disk": disk}
 
 
 @router.get("/internal/metrics", include_in_schema=False)

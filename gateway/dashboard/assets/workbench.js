@@ -1,5 +1,5 @@
 import { action, api, badge, button, card, date, el, field, form, input, muted, number, pager, query, row, select, table } from "./ui.js";
-import { chatPrompt, loadChat, saveChat, streamChat } from "./chat.js";
+import { chatPrompt, loadChat, readChatValue, saveChat, streamChat, writeChatValue } from "./chat.js?v=2";
 
 export async function usage(context) {
   const summaryBox = el("div", { class: "stack" });
@@ -102,6 +102,10 @@ export async function infer(context) {
   const clear = button("Clear conversation", { class: "secondary" });
   let history = [];
   const storageKey = (model) => `workbench-chat:${context.profile.user_id}:${model.provider}:${model.model_id}`;
+  const selectedModelKey = `workbench-chat:selected:${context.profile.user_id}`;
+  const savedModel = readChatValue(selectedModelKey);
+  const selectedIndex = models.findIndex((model) => storageKey(model) === savedModel);
+  if (selectedIndex >= 0) choice.value = String(selectedIndex);
   function renderHistory() {
     transcript.replaceChildren(...history.flatMap(({ message, answer }) => [
       el("article", { class: "chat-message chat-user" }, el("h3", {}, "You"), el("pre", {}, message)),
@@ -122,6 +126,7 @@ export async function infer(context) {
     maxTokens.min = external ? 16 : 1;
     maxTokens.max = model.max_output_tokens ?? 2048;
     maxTokens.value = Math.min(256, Number(maxTokens.max));
+    writeChatValue(selectedModelKey, storageKey(model));
     history = loadChat(storageKey(model));
     renderHistory();
   }
@@ -178,6 +183,6 @@ export async function infer(context) {
     }
   }, row(field("Model", choice), field("Maximum output tokens", maxTokens), temperatureField, effortField),
   keyField, field("Message", prompt));
-  context.view.append(card("Conversation", muted("Recent messages stay in this tab, separately for each model."),
+  context.view.append(card("Conversation", muted("This browser saves the last 12 exchanges for each model."),
     row(clear, el("a", { href: "#api-keys" }, "Manage hosted API keys")), transcript, request));
 }

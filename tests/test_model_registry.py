@@ -48,7 +48,7 @@ def test_seeded_registry_preserves_aliases_and_permissions(admin_client, authent
     entries = [entry for entry in response.json() if entry["provider"] == "local"]
     assert {row["task_alias"]: row["model_id"] for row in entries} == ALIASES
     assert all(row["enabled"] and row["available"] for row in entries)
-    assert all(row["context_tokens"] == 2048 for row in entries)
+    assert all(row["context_tokens"] == 4096 for row in entries)
     catalog = authenticated_user.get("/models").json()
     assert catalog["available_tasks"] == ALIASES
     assert {row["model_id"] for row in catalog["models"]} == (
@@ -92,7 +92,7 @@ def test_discovery_enable_and_inference_limit_lifecycle(
     for changes in (
         {"enabled": True},
         {"context_tokens": 64, "max_output_tokens": 64},
-        {"context_tokens": 2049, "max_output_tokens": 32},
+        {"context_tokens": 4097, "max_output_tokens": 32},
         {"context_tokens": "64", "max_output_tokens": 32},
         {"enabled": None},
     ):

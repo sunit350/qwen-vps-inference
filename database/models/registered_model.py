@@ -13,7 +13,7 @@ class RegisteredModel(Base):
         CheckConstraint(
             "(context_tokens IS NULL AND max_output_tokens IS NULL AND NOT enabled) OR "
             "(context_tokens IS NOT NULL AND max_output_tokens IS NOT NULL "
-            "AND context_tokens BETWEEN 2 AND 2048 "
+            "AND context_tokens BETWEEN 2 AND 4096 "
             "AND max_output_tokens BETWEEN 1 AND context_tokens - 1)",
             name="ck_model_token_limits",
         ),

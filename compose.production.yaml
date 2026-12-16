@@ -1,6 +1,9 @@
 services:
   gateway:
     ports: !reset []
+    volumes:
+      - /proc/meminfo:/run/host-meminfo:ro
+      - ./ops:/run/host-app-filesystem:ro
     environment:
       COOKIE_SECURE: "true"
       PUBLIC_ORIGIN: "https://${PUBLIC_HOST:?Set PUBLIC_HOST}"

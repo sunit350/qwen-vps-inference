@@ -1,8 +1,35 @@
 import { RequestError } from "./ui.js";
 
+export function readChatValue(key) {
+  try {
+    const saved = localStorage.getItem(key);
+    if (saved !== null) return saved;
+  } catch {
+    // Fall back to the tab when persistent storage is blocked.
+  }
+  try {
+    const legacy = sessionStorage.getItem(key);
+    if (legacy !== null) writeChatValue(key, legacy);
+    return legacy;
+  } catch {
+    return null;
+  }
+}
+
+export function writeChatValue(key, value) {
+  try {
+    localStorage.setItem(key, value);
+    try { sessionStorage.removeItem(key); } catch { /* Tab storage can be disabled. */ }
+    return;
+  } catch {
+    // Keep chat usable when persistent storage is unavailable.
+  }
+  try { sessionStorage.setItem(key, value); } catch { /* Both stores can be disabled. */ }
+}
+
 export function loadChat(key) {
   try {
-    const turns = JSON.parse(sessionStorage.getItem(key) ?? "[]");
+    const turns = JSON.parse(readChatValue(key) ?? "[]");
     return Array.isArray(turns) ? turns.slice(-12).filter((turn) =>
       typeof turn?.message === "string" && typeof turn.answer === "string") : [];
   } catch {
@@ -11,12 +38,7 @@ export function loadChat(key) {
 }
 
 export function saveChat(key, turns) {
-  try {
-    if (turns.length) sessionStorage.setItem(key, JSON.stringify(turns.slice(-12)));
-    else sessionStorage.removeItem(key);
-  } catch {
-    // Keep the current conversation usable when browser storage is unavailable.
-  }
+  writeChatValue(key, JSON.stringify(turns.slice(-12)));
 }
 
 export function chatPrompt(history, message, contextTokens, outputTokens) {
@@ -29,6 +51,16 @@ export function chatPrompt(history, message, contextTokens, outputTokens) {
     const candidate = `User: ${turn.message}\nAssistant: ${turn.answer}\n\n${transcript}`;
     if (encoder.encode(candidate + next).length > budget) break;
     transcript = candidate;
+  }
+  if (!transcript && history.length) {
+    const room = budget - encoder.encode(`User: \nAssistant: \n\n${next}`).length;
+    if (room >= 64) {
+      const { message: previous, answer } = history.at(-1);
+      const clip = (value, bytes) => new TextDecoder().decode(encoder.encode(value).slice(0, bytes), { stream: true });
+      const userText = clip(previous, Math.floor(room / 2));
+      const reply = clip(answer, room - encoder.encode(userText).length);
+      transcript = `User: ${userText}\nAssistant: ${reply}\n\n`;
+    }
   }
   return transcript ? transcript + next : message;
 }

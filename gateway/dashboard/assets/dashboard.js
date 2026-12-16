@@ -1,8 +1,8 @@
 import { action, api, card, el, field, form, input, muted, row } from "./ui.js";
-import { infer, usage } from "./workbench.js?v=2";
+import { infer, usage } from "./workbench.js?v=3";
 import { experiments } from "./experiments.js";
 import { apiKeys } from "./api-keys.js?v=3";
-import { audit, historyCleanup, registry, users } from "./admin.js?v=2";
+import { audit, historyCleanup, registry, users } from "./admin.js?v=3";
 
 const view = document.querySelector("#view");
 const navigation = document.querySelector("#navigation");
@@ -18,12 +18,34 @@ const pages = {
   security: ["Account security", "Change your password or end all active sessions.", security],
   models: ["Model registry", "Set model availability and token limits.", registry, true],
   users: ["Users and quotas", "Review approvals and manage access and workload limits.", users, true],
+  "system-resources": ["System resources", "View VPS memory and application filesystem usage.", systemResources, true],
   "history-cleanup": ["History cleanup", "Preview and delete old inference request records.", historyCleanup, true],
   audit: ["Audit log", "Review changes made by administrators.", audit, true],
 };
 let profile = null;
 let revision = 0;
 let userScope = null;
+
+async function systemResources(context) {
+  const contents = el("div", { class: "cards", "aria-live": "polite" });
+  const gib = (value) => `${(value / 1024 ** 3).toLocaleString(undefined, { maximumFractionDigits: 2 })} GiB`;
+  async function refresh() {
+    const resources = await api("/admin/system/resources");
+    if (!context.active()) return;
+    contents.replaceChildren(...[
+      ["VPS memory", resources.memory],
+      ["Application filesystem", resources.disk],
+    ].map(([label, value]) => {
+      if (!value) return card(label, muted("Host metrics unavailable."));
+      const percent = Math.round(100 * value.used_bytes / value.total_bytes);
+      return card(label, el("p", { class: "value" }, `${percent}% used`),
+        el("meter", { min: 0, max: 100, value: percent, "aria-label": `${label} used` }),
+        muted(`${gib(value.used_bytes)} used · ${gib(value.available_bytes)} available · ${gib(value.total_bytes)} total`));
+    }));
+  }
+  context.view.append(contents, row(action(context, "Refresh", refresh, { class: "secondary" })));
+  await refresh();
+}
 
 function security(context) {
   const currentPassword = input("current_password", "password", { required: true, autocomplete: "current-password" });

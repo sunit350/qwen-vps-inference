@@ -154,7 +154,7 @@ def test_stream_context_and_quota_rejections_stay_http_errors(
     install(lambda request: pytest.fail("A denied request reached generation"))
 
     async def oversized_context(request):
-        return 2000
+        return 4000
 
     with monkeypatch.context() as patch:
         patch.setattr(service.local_provider, "count_input_tokens", oversized_context)

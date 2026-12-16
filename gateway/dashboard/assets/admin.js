@@ -23,7 +23,7 @@ export async function registry(context) {
         context.report(`Saved settings for ${model.model_id}.`);
         await load();
       }, row(
-        setting("Context tokens", "context", model.context_tokens, 2, 2048),
+        setting("Context tokens", "context", model.context_tokens, 2, 4096),
         setting("Maximum output tokens", "output", model.max_output_tokens, 1, 2047),
         el("label", { class: "check" }, input("enabled", "checkbox", { checked: model.enabled }), "Enabled"),
       ));

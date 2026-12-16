@@ -1,14 +1,45 @@
 import secrets
 from uuid import UUID, uuid4
 
+from fastapi.testclient import TestClient
 from prometheus_client.parser import text_string_to_metric_families
 from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
 
 from database.models import InferenceAttempt
 from gateway.inference.admission import release_attempt
+from gateway.main import app
 from gateway.monitoring import router as monitoring
 from tests.test_inference_integration import MODEL, inference_payload, mocked_provider
+
+
+def test_host_resources_requires_admin_and_reports_independent_sources(
+    admin_client, authenticated_user, monkeypatch, tmp_path,
+):
+    endpoint = "/admin/system/resources"
+    memory = tmp_path / "meminfo"
+    memory.write_text("MemTotal: 1024 kB\nMemFree: 64 kB\nMemAvailable: 768 kB\n", encoding="ascii")
+    monkeypatch.setattr(monitoring, "HOST_MEMINFO", memory)
+    monkeypatch.setattr(monitoring, "HOST_APP_FILESYSTEM", tmp_path)
+    with TestClient(app) as anonymous:
+        assert anonymous.get(endpoint).status_code == 401
+    assert authenticated_user.get(endpoint).status_code == 403
+
+    response = admin_client.get(endpoint)
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "private, no-store"
+    assert response.json()["memory"] == {
+        "total_bytes": 1024 * 1024,
+        "used_bytes": 256 * 1024,
+        "available_bytes": 768 * 1024,
+    }
+    disk = response.json()["disk"]
+    assert 0 < disk["total_bytes"] and 0 <= disk["available_bytes"] <= disk["total_bytes"]
+
+    memory.write_text("MemTotal: invalid kB\n", encoding="ascii")
+    assert admin_client.get(endpoint).json()["memory"] is None
+    monkeypatch.setattr(monitoring, "HOST_APP_FILESYSTEM", tmp_path / "missing")
+    assert admin_client.get(endpoint).json() == {"memory": None, "disk": None}
 
 
 def _samples(payload):

@@ -17,7 +17,9 @@ services:
       - "1"
       - --models-autoload
       - --ctx-size
-      - "2048"
+      - "4096"
+      - --parallel
+      - "1"
       - --threads
       - "4"
       - --host
