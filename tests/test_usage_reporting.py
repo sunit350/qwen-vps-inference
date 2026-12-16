@@ -67,6 +67,18 @@ def reporting_data(authenticated_user, approved_user, admin_client, created_api_
     return data
 
 
+def test_admin_model_usage_counts_distinct_users(authenticated_user, admin_client, reporting_data):
+    params = {"provider": reporting_data["provider"]}
+    admin = admin_client.get("/admin/usage/statistics", params=params)
+    assert admin.status_code == 200
+    counts = {row["model"]: row["distinct_users"] for row in admin.json()["by_model"]}
+    assert counts == {"report-test-model": 2, "second-model": 1}
+    filtered = admin_client.get("/admin/usage/statistics", params={**params, "status": "failed"})
+    assert filtered.json()["by_model"][0]["distinct_users"] == 1
+    user = authenticated_user.get("/usage/statistics", params=params)
+    assert all(row["distinct_users"] is None for row in user.json()["by_model"])
+
+
 def test_usage_authorization_and_admin_scope(
     authenticated_user, admin_client, created_api_key, reporting_data,
 ):

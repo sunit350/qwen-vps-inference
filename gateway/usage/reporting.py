@@ -173,14 +173,18 @@ def _summary(row) -> UsageSummary:
     return UsageSummary.model_validate({**row, "charged_tokens": charged})
 
 
-def statistics(db: Session, filters: StatisticsFilters, user_id: UUID | None) -> UsageStatistics:
+def statistics(db: Session, filters: StatisticsFilters, user_id: UUID | None, *,
+               include_distinct_users: bool = False) -> UsageStatistics:
     as_of = db.scalar(select(func.now()))
     conditions = _conditions(filters, user_id)
     base = select(*_summary_columns()).where(*conditions)
     model_group = (UsageEvent.provider, UsageEvent.model)
     key = UsageEvent.api_key_id
+    model_query = base.add_columns(*model_group)
+    if include_distinct_users:
+        model_query = model_query.add_columns(func.count(func.distinct(UsageEvent.user_id)).label("distinct_users"))
     models = db.execute(
-        base.add_columns(*model_group).group_by(*model_group).order_by(*model_group)
+        model_query.group_by(*model_group).order_by(*model_group)
         .offset(filters.model_offset).limit(filters.group_limit + 1)
     ).mappings().all()
     keys = db.execute(
@@ -191,7 +195,8 @@ def statistics(db: Session, filters: StatisticsFilters, user_id: UUID | None) ->
         as_of=as_of,
         summary=_summary(db.execute(base).mappings().one()),
         by_model=[
-            ModelStatistics(provider=row.provider, model=row.model, summary=_summary(row))
+            ModelStatistics(provider=row.provider, model=row.model, summary=_summary(row),
+                            distinct_users=row.get("distinct_users"))
             for row in models[:filters.group_limit]
         ],
         by_api_key=[

@@ -82,7 +82,7 @@ def admin_statistics(
 ):
     _begin_statistics_snapshot(db)
     _check_target(db, filters.user_id)
-    return reporting.statistics(db, filters, filters.user_id)
+    return reporting.statistics(db, filters, filters.user_id, include_distinct_users=True)
 
 
 class HistoryCleanupRange(BaseModel):

@@ -89,6 +89,7 @@ class UsageSummary(BaseModel):
 
 
 class ModelStatistics(BaseModel):
+    distinct_users: int | None = None
     provider: str
     model: str
     summary: UsageSummary

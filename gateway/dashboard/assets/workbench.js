@@ -53,10 +53,13 @@ export async function usage(context) {
     if (data.unknown_charge_requests) {
       summaryBox.append(muted(`${number(data.unknown_charge_requests)} requests have unknown charges. Known subtotal ${number(data.known_charged_tokens)} tokens.`));
     }
+    const showUsers = prefix === "/admin/usage";
     summaryBox.append(
-      card("Usage by model", table("Model totals", ["Provider", "Model", "Requests", "Failed", "Charged tokens"],
-        stats.by_model.map(({ provider, model, summary }) =>
-          [provider, model, number(summary.requests), number(summary.failed), number(summary.charged_tokens)])),
+      card("Usage by model", table("Model totals", ["Provider", "Model", ...(showUsers ? ["Distinct users"] : []),
+        "Requests", "Failed", "Charged tokens"],
+        stats.by_model.map(({ provider, model, summary, distinct_users }) =>
+          [provider, model, ...(showUsers ? [number(distinct_users, 0)] : []),
+            number(summary.requests), number(summary.failed), number(summary.charged_tokens)])),
         stats.more_models ? muted("Showing the first 50 model groups. Narrow the date range to inspect fewer groups.") : null));
     if (stats.by_api_key.length) {
       summaryBox.append(card("Usage by API key", table("Key totals", ["API key ID", "Requests", "Failed", "Charged tokens"],

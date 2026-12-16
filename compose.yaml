@@ -16,6 +16,8 @@ services:
       - --models-max
       - "1"
       - --models-autoload
+      - --models-memory-margin
+      - "1"
       - --ctx-size
       - "4096"
       - --parallel

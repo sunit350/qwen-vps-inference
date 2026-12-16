@@ -1,18 +1,22 @@
 import hmac
 import os
 import shutil
+from datetime import datetime, timezone
 from pathlib import Path
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
 from prometheus_client.core import GaugeMetricFamily
 from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
-from database.connection import SessionLocal
-from database.models import InferenceAttempt
+from database.connection import SessionLocal, get_db
+from database.models import InferenceAttempt, RegisteredModel, RequestStatus, UsageEvent
 from gateway.auth.dependencies import require_admin
 from gateway.inference.admission import LOCAL_GLOBAL_CONCURRENCY, OPENAI_GLOBAL_CONCURRENCY
+from gateway.providers.llamacpp import LlamaCppProvider
 
 
 router = APIRouter()
@@ -49,6 +53,7 @@ REGISTRY.register(CapacityCollector())
 
 HOST_MEMINFO = Path("/run/host-meminfo")
 HOST_APP_FILESYSTEM = Path("/run/host-app-filesystem")
+resource_provider = LlamaCppProvider()
 
 
 @router.get("/admin/system/resources", dependencies=[Depends(require_admin)])
@@ -77,6 +82,41 @@ def host_resources(response: Response):
     except OSError:
         pass
     return {"memory": memory, "disk": disk}
+
+
+@router.get("/admin/system/models", dependencies=[Depends(require_admin)])
+def live_models(response: Response, db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "private, no-store"
+    registered = {
+        (provider, model)
+        for provider, model in db.execute(select(RegisteredModel.provider, RegisteredModel.model_id))
+    }
+    counts = {
+        (provider, model): users
+        for provider, model, users in db.execute(
+            select(UsageEvent.provider, UsageEvent.model, func.count(func.distinct(UsageEvent.user_id)))
+            .where(UsageEvent.status == RequestStatus.RUNNING)
+            .group_by(UsageEvent.provider, UsageEvent.model)
+        )
+    }
+    db.rollback()
+    try:
+        resources = resource_provider.model_resources()
+    except (httpx.HTTPError, ValueError):
+        resources = {}
+    return {
+        "sampled_at": datetime.now(timezone.utc),
+        "items": [
+            {
+                "provider": provider,
+                "model": model,
+                "active_users": counts.get((provider, model), 0),
+                "status": resources.get(model, {}).get("status", "unavailable") if provider == "local" else "external",
+                "allocated_host_bytes": resources.get(model, {}).get("allocated_host_bytes") if provider == "local" else None,
+            }
+            for provider, model in sorted(registered | counts.keys())
+        ],
+    }
 
 
 @router.get("/internal/metrics", include_in_schema=False)

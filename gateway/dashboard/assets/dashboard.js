@@ -1,5 +1,5 @@
-import { action, api, card, el, field, form, input, muted, row } from "./ui.js";
-import { infer, usage } from "./workbench.js?v=3";
+import { action, api, card, date, el, field, form, input, muted, number, row, table } from "./ui.js";
+import { infer, usage } from "./workbench.js?v=4";
 import { experiments } from "./experiments.js";
 import { apiKeys } from "./api-keys.js?v=3";
 import { audit, historyCleanup, registry, users } from "./admin.js?v=3";
@@ -28,9 +28,13 @@ let userScope = null;
 
 async function systemResources(context) {
   const contents = el("div", { class: "cards", "aria-live": "polite" });
+  const modelContents = el("div", { class: "stack", "aria-live": "polite" });
   const gib = (value) => `${(value / 1024 ** 3).toLocaleString(undefined, { maximumFractionDigits: 2 })} GiB`;
   async function refresh() {
-    const resources = await api("/admin/system/resources");
+    const [resources, models] = await Promise.all([
+      api("/admin/system/resources"),
+      api("/admin/system/models"),
+    ]);
     if (!context.active()) return;
     contents.replaceChildren(...[
       ["VPS memory", resources.memory],
@@ -42,8 +46,16 @@ async function systemResources(context) {
         el("meter", { min: 0, max: 100, value: percent, "aria-label": `${label} used` }),
         muted(`${gib(value.used_bytes)} used · ${gib(value.available_bytes)} available · ${gib(value.total_bytes)} total`));
     }));
+    modelContents.replaceChildren(
+      muted(`Sampled ${date(models.sampled_at)}`),
+      table("Current model activity", ["Provider", "Model", "Users with running requests", "Status", "Allocated host RAM"],
+        models.items.map((item) => [
+          item.provider, item.model, number(item.active_users, 0), item.status,
+          item.allocated_host_bytes == null ? "—" : gib(item.allocated_host_bytes),
+        ])));
   }
-  context.view.append(contents, row(action(context, "Refresh", refresh, { class: "secondary" })));
+  context.view.append(row(action(context, "Refresh", refresh, { class: "secondary" })), contents,
+    card("Live model activity", muted("RAM is the allocation reported by llama.cpp for loaded models, including weights, context, and compute buffers."), modelContents));
   await refresh();
 }
 

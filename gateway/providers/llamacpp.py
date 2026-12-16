@@ -44,9 +44,9 @@ class LlamaCppProvider:
             "http://127.0.0.1:8080",
         )
 
-    def list_model_ids(self) -> set[str]:
+    def _model_inventory(self, route: str) -> list:
         with httpx.Client(timeout=10.0, follow_redirects=False, trust_env=False) as client:
-            with client.stream("GET", f"{self.base_url.rstrip('/')}/v1/models") as response:
+            with client.stream("GET", f"{self.base_url.rstrip('/')}{route}") as response:
                 response.raise_for_status()
                 body = bytearray()
                 for chunk in response.iter_bytes(chunk_size=65536):
@@ -58,9 +58,11 @@ class LlamaCppProvider:
         entries = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(entries, list) or len(entries) > 1000:
             raise ValueError("Invalid model discovery response")
+        return entries
 
+    def list_model_ids(self) -> set[str]:
         model_ids = set()
-        for entry in entries:
+        for entry in self._model_inventory("/v1/models"):
             model_id = entry.get("id") if isinstance(entry, dict) else None
             if (
                 not isinstance(model_id, str)
@@ -71,6 +73,31 @@ class LlamaCppProvider:
                 raise ValueError("Invalid model ID in discovery response")
             model_ids.add(model_id)
         return model_ids
+
+    def model_resources(self) -> dict[str, dict]:
+        resources = {}
+        for entry in self._model_inventory("/models"):
+            if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+                raise ValueError("Invalid model inventory entry")
+            status = entry.get("status")
+            state = status.get("value") if isinstance(status, dict) else None
+            memory = entry.get("memory")
+            effective = memory.get("effective") if isinstance(memory, dict) else None
+            devices = effective.get("devices") if isinstance(effective, dict) else None
+            host_bytes = None
+            if state == "loaded" and isinstance(devices, list):
+                host = [device for device in devices if isinstance(device, dict) and (
+                    device.get("kind") == "host" or
+                    (device.get("kind") == "buffer_type" and device.get("name") == "CPU_REPACK")
+                )]
+                components = [device.get(field) for device in host for field in ("model", "context", "compute")]
+                if components and all(type(value) is int and value >= 0 for value in components):
+                    host_bytes = sum(components)
+            resources[entry["id"]] = {
+                "status": state if state in ("loaded", "loading", "unloaded", "sleeping", "unloading") else "unavailable",
+                "allocated_host_bytes": host_bytes,
+            }
+        return resources
 
     async def count_input_tokens(
         self,

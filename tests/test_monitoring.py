@@ -6,7 +6,7 @@ from prometheus_client.parser import text_string_to_metric_families
 from sqlalchemy import func, select
 from sqlalchemy.exc import OperationalError
 
-from database.models import InferenceAttempt
+from database.models import InferenceAttempt, RequestStatus, UsageEvent
 from gateway.inference.admission import release_attempt
 from gateway.main import app
 from gateway.monitoring import router as monitoring
@@ -40,6 +40,45 @@ def test_host_resources_requires_admin_and_reports_independent_sources(
     assert admin_client.get(endpoint).json()["memory"] is None
     monkeypatch.setattr(monitoring, "HOST_APP_FILESYSTEM", tmp_path / "missing")
     assert admin_client.get(endpoint).json() == {"memory": None, "disk": None}
+
+
+def test_live_model_resources_counts_running_users_and_uses_reported_allocations(
+    admin_client, authenticated_user, approved_user, integration_db, monkeypatch,
+):
+    path = "/admin/system/models"
+    model = f"memory-test-{uuid4().hex}"
+    user = UUID(approved_user["user_id"])
+    admin = UUID(admin_client.get("/auth/me").json()["user_id"])
+    events = [
+        UsageEvent(provider="local", model=model, user_id=owner, status=status)
+        for owner, status in (
+            (user, RequestStatus.RUNNING), (user, RequestStatus.RUNNING),
+            (admin, RequestStatus.SUCCESS),
+        )
+    ]
+    integration_db.add_all(events)
+    integration_db.commit()
+    monkeypatch.setattr(monitoring.resource_provider, "_model_inventory", lambda route: [{
+        "id": model,
+        "status": {"value": "loaded"},
+        "memory": {"effective": {"devices": [
+            {"kind": "host", "model": 10, "context": 20, "compute": 30},
+            {"kind": "buffer_type", "name": "CPU_REPACK", "model": 5, "context": 0, "compute": 0},
+            {"kind": "device", "name": "CUDA0", "model": 100, "context": 100, "compute": 100},
+        ]}},
+    }])
+    try:
+        assert authenticated_user.get(path).status_code == 403
+        response = admin_client.get(path)
+        assert response.status_code == 200
+        assert response.headers["Cache-Control"] == "private, no-store"
+        row = next(item for item in response.json()["items"] if item["model"] == model)
+        assert row == {"provider": "local", "model": model, "active_users": 1,
+                       "status": "loaded", "allocated_host_bytes": 65}
+    finally:
+        for event in events:
+            integration_db.delete(event)
+        integration_db.commit()
 
 
 def _samples(payload):
