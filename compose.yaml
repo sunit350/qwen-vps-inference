@@ -18,6 +18,8 @@ services:
       - --models-autoload
       - --models-memory-margin
       - "1"
+      - --sleep-idle-seconds
+      - "${LLAMA_SLEEP_IDLE_SECONDS:-300}"
       - --ctx-size
       - "4096"
       - --parallel

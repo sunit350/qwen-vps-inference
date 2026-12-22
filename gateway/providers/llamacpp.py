@@ -3,7 +3,9 @@ import os
 import uuid
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import AsyncExitStack
 
+import anyio
 import httpx
 
 from gateway.providers.telemetry import (
@@ -14,6 +16,8 @@ from gateway.schemas import (
     InferenceResponse,
     InferenceMetrics,
 )
+
+IDLE_CONFIRMATION_TIMEOUT = 10
 
 
 class IncompleteCompletionStream(RuntimeError):
@@ -202,6 +206,29 @@ class LlamaCppProvider:
             payload["response_format"] = {"type": "json_object"}
         return payload
 
+    async def wait_for_idle_slots(self, model: str) -> bool:
+        # The gateway still holds the attempt while polling. Never autoload a
+        # model or treat an unavailable or malformed response as proof of idleness.
+        with anyio.move_on_after(IDLE_CONFIRMATION_TIMEOUT):
+            async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
+                while True:
+                    try:
+                        response = await client.get(
+                            f"{self.base_url.rstrip('/')}/slots",
+                            params={"model": model, "autoload": "false"},
+                        )
+                        response.raise_for_status()
+                        slots = response.json()
+                        if isinstance(slots, list) and slots and all(
+                            isinstance(slot, dict) and slot.get("is_processing") is False
+                            for slot in slots
+                        ):
+                            return True
+                    except (httpx.HTTPError, ValueError):
+                        pass
+                    await anyio.sleep(0.2)
+        return False
+
     async def generate(self, request: InferenceRequest) -> InferenceResponse:
         started = time.perf_counter()
         async with httpx.AsyncClient(timeout=300.0) as client:
@@ -225,30 +252,35 @@ class LlamaCppProvider:
         started = time.perf_counter()
         telemetry = {}
         finished = False
-        async with httpx.AsyncClient(timeout=300.0) as client:
-            async with client.stream(
+        connections = AsyncExitStack()
+        try:
+            client = await connections.enter_async_context(httpx.AsyncClient(timeout=300.0))
+            response = await connections.enter_async_context(client.stream(
                 "POST", f"{self.base_url}/v1/chat/completions", json=payload,
-            ) as response:
-                response.raise_for_status()
-                async for data in _sse_data(response):
-                    if data == "[DONE]":
-                        finished = True
-                        break
-                    try:
-                        chunk = json.loads(data)
-                        if not isinstance(chunk, dict) or "error" in chunk:
-                            raise ValueError
-                        for key in ("usage", "timings"):
-                            if isinstance(chunk.get(key), dict):
-                                telemetry[key] = chunk[key]
-                        choices = chunk.get("choices", [])
-                        delta = choices[0].get("delta", {}).get("content") if choices else None
-                        if delta is not None and not isinstance(delta, str):
-                            raise ValueError
-                    except (ValueError, KeyError, TypeError, AttributeError) as error:
-                        raise IncompleteCompletionStream("Invalid completion event") from error
-                    if delta:
-                        yield delta
+            ))
+            response.raise_for_status()
+            async for data in _sse_data(response):
+                if data == "[DONE]":
+                    finished = True
+                    break
+                try:
+                    chunk = json.loads(data)
+                    if not isinstance(chunk, dict) or "error" in chunk:
+                        raise ValueError
+                    for key in ("usage", "timings"):
+                        if isinstance(chunk.get(key), dict):
+                            telemetry[key] = chunk[key]
+                    choices = chunk.get("choices", [])
+                    delta = choices[0].get("delta", {}).get("content") if choices else None
+                    if delta is not None and not isinstance(delta, str):
+                        raise ValueError
+                except (ValueError, KeyError, TypeError, AttributeError) as error:
+                    raise IncompleteCompletionStream("Invalid completion event") from error
+                if delta:
+                    yield delta
+        finally:
+            with anyio.CancelScope(shield=True):
+                await connections.aclose()
 
         if not finished:
             raise IncompleteCompletionStream("Completion stream ended before its terminal event")
