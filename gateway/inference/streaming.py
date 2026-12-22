@@ -4,7 +4,6 @@ from collections.abc import AsyncIterator
 import anyio
 import httpx
 from fastapi import HTTPException
-from starlette.requests import ClientDisconnect
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
@@ -87,32 +86,57 @@ class InferenceStreamResponse(StreamingResponse):
         async with prepare_inference(self.request, self.auth) as attempt:
             events = _stream_events(self.request, attempt)
             sender, receiver = anyio.create_memory_object_stream[str](1)
+            disconnected = False
+            upstream_scope = anyio.CancelScope()
 
             async def relay() -> None:
-                # Keep reading the admitted backend request after a browser disconnect.
-                # Only a terminal backend event can safely release its capacity.
-                async with sender:
-                    connected = True
+                with upstream_scope, sender:
+                    if disconnected:
+                        return
                     async for event in events:
-                        if connected:
+                        if disconnected:
+                            # Before a delta, llama.cpp may still be queuing the
+                            # POST. Wait for execution evidence before aborting it.
+                            if attempt.ttft_ms is not None:
+                                break
+                        else:
                             try:
                                 await sender.send(event)
                             except (anyio.BrokenResourceError, anyio.ClosedResourceError):
-                                connected = False
+                                if attempt.ttft_ms is not None:
+                                    break
+
+            def disconnect() -> None:
+                nonlocal disconnected
+                disconnected = True
+                if attempt.ttft_ms is not None and not attempt.finalization_started:
+                    upstream_scope.cancel()
+
+            async def watch_disconnect(delivery: anyio.CancelScope) -> None:
+                await self.listen_for_disconnect(receive)
+                disconnect()
+                delivery.cancel()
 
             self.body_iterator = receiver
             try:
                 async with anyio.create_task_group() as tasks:
                     tasks.start_soon(relay)
-                    async with receiver:
+                    async with receiver, anyio.create_task_group() as delivery:
+                        # Listen even with ASGI 2.4, where Starlette normally
+                        # discovers disconnects only on the next failed write.
+                        delivery.start_soon(watch_disconnect, delivery.cancel_scope)
                         try:
-                            await super().__call__(scope, receive, send)
-                        except ClientDisconnect:
-                            pass
+                            await self.stream_response(send)
+                        except OSError:
+                            disconnect()
+                        finally:
+                            delivery.cancel_scope.cancel()
             finally:
                 with anyio.CancelScope(shield=True):
                     try:
                         await events.aclose()
                     finally:
                         if not attempt.finalization_started:
+                            if disconnected and not attempt.can_release and attempt.ttft_ms is not None:
+                                attempt.can_release = await local_provider.wait_for_idle_slots(self.request.model)
                             await persist_failure(attempt, 499, "REQUEST_CANCELLED")

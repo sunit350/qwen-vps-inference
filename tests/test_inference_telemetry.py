@@ -9,6 +9,7 @@ import pytest
 from database.models import InferenceAttempt, RequestStatus, UsageEvent
 from gateway.inference import service
 from gateway.main import app
+from gateway.providers import llamacpp
 from gateway.scripts.recover_inference import recover_stopped_gateway
 from tests.test_inference_integration import inference_payload
 
@@ -212,18 +213,43 @@ def test_truncated_stream_keeps_reservation_and_capacity(authenticated_user, int
         assert recover_stopped_gateway() == 1
 
 
-@pytest.mark.parametrize("spec_version", ["2.3", "2.4"])
-def test_client_disconnect_drains_upstream_and_releases_capacity(
-    authenticated_user, integration_db, backend, spec_version,
+@pytest.mark.parametrize("spec_version, write_fails, confirms_idle", [
+    ("2.3", False, True),
+    ("2.4", False, True),
+    ("2.4", True, True),
+    ("2.4", False, False),
+])
+def test_client_disconnect_closes_upstream_before_confirming_idle(
+    authenticated_user, integration_db, backend, monkeypatch, spec_version, write_fails, confirms_idle,
 ):
     clock, install = backend
-    stream = TimedStream([
+
+    class UnfinishedStream(TimedStream):
+        async def __aiter__(self):
+            async for chunk in super().__aiter__():
+                yield chunk
+            await asyncio.Future()
+
+    stream = UnfinishedStream([
         (12.0, _wire({"choices": [{"delta": {"content": "partial"}}]})),
-        (12.5, _wire({"choices": [{"delta": {"content": " reply"}}]})),
-        (12.75, _wire({"choices": [], "usage": USAGE})),
-        (13.0, _wire("[DONE]")),
     ], clock)
-    install(lambda request: httpx.Response(200, stream=stream))
+    probes = 0
+
+    def handler(request):
+        nonlocal probes
+        if request.url.path == "/slots":
+            assert request.url.params["autoload"] == "false"
+            assert request.url.params["model"] == inference_payload()["model"]
+            assert stream.closed
+            with service.SessionLocal() as db:
+                assert db.get(InferenceAttempt, request_id).released_at is None
+            probes += 1
+            return httpx.Response(200, json=[{"is_processing": not confirms_idle or probes == 1}])
+        return httpx.Response(200, stream=stream)
+
+    if not confirms_idle:
+        monkeypatch.setattr(llamacpp, "IDLE_CONFIRMATION_TIMEOUT", 0.1)
+    install(handler)
     cookie = authenticated_user.cookies.get("llm_session")
     scope = {
         "type": "http", "asgi": {"version": "3.0", "spec_version": spec_version},
@@ -253,17 +279,31 @@ def test_client_disconnect_drains_upstream_and_releases_capacity(
             if name == "start":
                 request_id = UUID(data["request_id"])
             if name == "delta":
-                if spec_version == "2.4":
+                if write_fails:
                     raise OSError("Client disconnected")
                 disconnected.set()
                 await asyncio.Future()
 
-    asyncio.run(app(scope, receive, send))
+    asyncio.run(asyncio.wait_for(app(scope, receive, send), timeout=3))
     assert stream.closed
     event = integration_db.get(UsageEvent, request_id)
-    assert event.status == RequestStatus.SUCCESS and event.total_tokens == 25
+    assert event.status == RequestStatus.FAILED and event.http_status == 499
+    assert event.total_tokens is None
     assert event.time_to_first_token_ms == 2000
+    if not confirms_idle:
+        try:
+            assert probes >= 1
+            assert integration_db.get(InferenceAttempt, request_id).released_at is None
+            assert authenticated_user.post("/v1/inference/stream", json=inference_payload()).status_code == 429
+        finally:
+            assert recover_stopped_gateway() == 1
+        return
+    assert probes == 2
     assert integration_db.get(InferenceAttempt, request_id).released_at is not None
+    install(lambda request: httpx.Response(200, stream=TimedStream([
+        (13.0, _wire({"choices": [], "usage": USAGE})),
+        (14.0, _wire("[DONE]")),
+    ], clock)))
     followup = authenticated_user.post("/v1/inference/stream", json=inference_payload())
     assert followup.status_code == 200
     assert _events(followup.text)[-1][0] == "complete"
