@@ -6,6 +6,8 @@ Capacity covers template application, tokenization, and generation. Set `LOCAL_G
 
 Billable usage begins only once the gateway has validated context and reserved request and token quotas. Unknown or invalid provider usage retains the reservation. Legacy rows lacking both a valid successful token breakdown and a positive reservation block new token reservations within their applicable UTC quota windows. Released attempt rows older than the rolling window are pruned on the user's next successful capacity admission.
 
+If a client disconnects from local streaming, the gateway keeps reading the admitted llama.cpp response. Capacity remains occupied while the backend runs. A terminal response settles usage and releases the slot even when the client has already left.
+
 ## Recover outstanding capacity after an interruption
 
 Read or write timeouts, canceled calls, ambiguous backend failures, and gateway crashes can leave an outstanding attempt. A gateway restart or the passage of time does not release it. A completed call, an explicit backend rejection such as HTTP 400 or 429, or a connection failure before the request was sent can release its capacity once billing is settled.

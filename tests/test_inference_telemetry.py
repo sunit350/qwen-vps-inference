@@ -5,7 +5,6 @@ from uuid import UUID
 
 import httpx
 import pytest
-from starlette.requests import ClientDisconnect
 
 from database.models import InferenceAttempt, RequestStatus, UsageEvent
 from gateway.inference import service
@@ -213,18 +212,21 @@ def test_truncated_stream_keeps_reservation_and_capacity(authenticated_user, int
         assert recover_stopped_gateway() == 1
 
 
-def test_client_disconnect_closes_upstream_and_retains_uncertain_capacity(
-    authenticated_user, integration_db, backend,
+@pytest.mark.parametrize("spec_version", ["2.3", "2.4"])
+def test_client_disconnect_drains_upstream_and_releases_capacity(
+    authenticated_user, integration_db, backend, spec_version,
 ):
     clock, install = backend
     stream = TimedStream([
         (12.0, _wire({"choices": [{"delta": {"content": "partial"}}]})),
+        (12.5, _wire({"choices": [{"delta": {"content": " reply"}}]})),
+        (12.75, _wire({"choices": [], "usage": USAGE})),
         (13.0, _wire("[DONE]")),
     ], clock)
     install(lambda request: httpx.Response(200, stream=stream))
     cookie = authenticated_user.cookies.get("llm_session")
     scope = {
-        "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "type": "http", "asgi": {"version": "3.0", "spec_version": spec_version},
         "http_version": "1.1", "method": "POST", "scheme": "http",
         "path": "/v1/inference/stream", "root_path": "", "query_string": b"",
         "headers": [
@@ -233,9 +235,16 @@ def test_client_disconnect_closes_upstream_and_retains_uncertain_capacity(
         ],
     }
     request_id = None
+    body_received = False
+    disconnected = asyncio.Event()
 
     async def receive():
-        return {"type": "http.request", "body": json.dumps(inference_payload()).encode()}
+        nonlocal body_received
+        if not body_received:
+            body_received = True
+            return {"type": "http.request", "body": json.dumps(inference_payload()).encode()}
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
 
     async def send(message):
         nonlocal request_id
@@ -244,18 +253,20 @@ def test_client_disconnect_closes_upstream_and_retains_uncertain_capacity(
             if name == "start":
                 request_id = UUID(data["request_id"])
             if name == "delta":
-                raise OSError("Client disconnected")
+                if spec_version == "2.4":
+                    raise OSError("Client disconnected")
+                disconnected.set()
+                await asyncio.Future()
 
-    try:
-        with pytest.raises(ClientDisconnect):
-            asyncio.run(app(scope, receive, send))
-        assert stream.closed
-        event = integration_db.get(UsageEvent, request_id)
-        assert event.error_code == "REQUEST_CANCELLED"
-        assert event.time_to_first_token_ms == 2000
-        assert integration_db.get(InferenceAttempt, request_id).released_at is None
-    finally:
-        assert recover_stopped_gateway() == 1
+    asyncio.run(app(scope, receive, send))
+    assert stream.closed
+    event = integration_db.get(UsageEvent, request_id)
+    assert event.status == RequestStatus.SUCCESS and event.total_tokens == 25
+    assert event.time_to_first_token_ms == 2000
+    assert integration_db.get(InferenceAttempt, request_id).released_at is not None
+    followup = authenticated_user.post("/v1/inference/stream", json=inference_payload())
+    assert followup.status_code == 200
+    assert _events(followup.text)[-1][0] == "complete"
 
 
 @pytest.mark.parametrize("parameters", [{"top_k": -1}, {"top_k": True}, {"repeat_penalty": 0}])

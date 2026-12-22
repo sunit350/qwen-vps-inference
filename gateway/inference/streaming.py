@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 import anyio
 import httpx
 from fastapi import HTTPException
+from starlette.requests import ClientDisconnect
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
@@ -85,9 +86,29 @@ class InferenceStreamResponse(StreamingResponse):
         # Complete admission before committing the HTTP response headers.
         async with prepare_inference(self.request, self.auth) as attempt:
             events = _stream_events(self.request, attempt)
-            self.body_iterator = events
+            sender, receiver = anyio.create_memory_object_stream[str](1)
+
+            async def relay() -> None:
+                # Keep reading the admitted backend request after a browser disconnect.
+                # Only a terminal backend event can safely release its capacity.
+                async with sender:
+                    connected = True
+                    async for event in events:
+                        if connected:
+                            try:
+                                await sender.send(event)
+                            except (anyio.BrokenResourceError, anyio.ClosedResourceError):
+                                connected = False
+
+            self.body_iterator = receiver
             try:
-                await super().__call__(scope, receive, send)
+                async with anyio.create_task_group() as tasks:
+                    tasks.start_soon(relay)
+                    async with receiver:
+                        try:
+                            await super().__call__(scope, receive, send)
+                        except ClientDisconnect:
+                            pass
             finally:
                 with anyio.CancelScope(shield=True):
                     try:
