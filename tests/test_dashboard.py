@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
-from database.models import InferenceAttempt, RegisteredModel, RequestStatus, UsageEvent
+from database.models import InferenceAttempt, RegisteredModel, RequestStatus, UsageEvent, User, UserLimit
 from gateway.inference.service import local_provider
 from tests.test_inference_integration import MODEL, update_limits
 from tests.test_model_registry import ALIASES, restore_registry
@@ -104,6 +104,64 @@ def test_model_access_editor_can_distinguish_selectable_models(
 
     catalog = authenticated_user.get("/models").json()
     assert {row["model_id"] for row in catalog["models"] if row["provider"] == "local"} == {MODEL}
+
+
+def test_admin_self_model_access_is_audited_and_updates_chat_catalog(
+    admin_client, authenticated_user, monkeypatch, restore_registry,
+):
+    admin_id = admin_client.get("/auth/me").json()["user_id"]
+    route = f"/admin/users/{admin_id}/limits"
+    original = admin_client.get(route).json()
+    monkeypatch.setattr(local_provider, "list_model_ids", lambda: set(ALIASES.values()))
+    assert admin_client.post("/admin/models/sync").status_code == 200
+    requested = [MODEL]
+    assert authenticated_user.patch(route, json={"allowed_models": requested}).status_code == 403
+    assert admin_client.patch(route, json={"allowed_models": ["unknown-model"]}).status_code == 400
+    assert admin_client.patch(route, json={
+        "allowed_models": requested, "daily_request_limit": 30,
+    }).status_code == 403
+    assert admin_client.patch(route, json={"allow_external_providers": True}).status_code == 403
+    assert admin_client.get(route).json() == original
+
+    update = {"allowed_models": requested, "reason": "Reduce my local Chat selection"}
+    response = admin_client.patch(route, json=update)
+    assert response.status_code == 200
+    saved = response.json()
+    assert saved == {**original, "allowed_models": requested, "updated_at": saved["updated_at"]}
+    assert saved["updated_at"] != original["updated_at"]
+    repeated = admin_client.patch(route, json=update)
+    assert repeated.status_code == 200
+    assert repeated.json() == saved
+
+    catalog = admin_client.get("/models").json()["models"]
+    assert [row["model_id"] for row in catalog if row["provider"] == "local"] == requested
+    entry, = admin_client.get("/admin/audit", params={"target_user_id": admin_id}).json()["items"]
+    assert entry["action"] == "model_access.updated"
+    assert entry["admin_id"] == entry["target_user_id"] == admin_id
+    assert entry["previous_values"] == {"allowed_models": original["allowed_models"]}
+    assert entry["new_values"] == {"allowed_models": requested}
+    assert entry["reason"] == update["reason"]
+
+
+def test_admin_cannot_change_another_admin_model_access(admin_client, integration_db):
+    current_id = UUID(admin_client.get("/auth/me").json()["user_id"])
+    current = integration_db.get(User, current_id)
+    other = User(
+        email=f"other-admin-{uuid4().hex}@example.com",
+        full_name="Other test admin",
+        password_hash=current.password_hash,
+        role=current.role,
+        status=current.status,
+    )
+    integration_db.add(other)
+    integration_db.flush()
+    integration_db.add(UserLimit(user_id=other.id))
+    integration_db.commit()
+    route = f"/admin/users/{other.id}/limits"
+    before = admin_client.get(route).json()
+    assert admin_client.patch(route, json={"allowed_models": []}).status_code == 403
+    assert admin_client.get(route).json() == before
+    assert admin_client.get("/admin/audit", params={"target_user_id": str(other.id)}).json()["items"] == []
 
 
 def test_admin_can_list_and_revoke_user_keys(admin_client, authenticated_user, approved_user, created_api_key):
