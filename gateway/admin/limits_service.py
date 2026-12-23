@@ -52,7 +52,12 @@ def update_user_limits(
             detail="User not found",
         )
 
-    if user.role == UserRole.ADMIN:
+    changes = request.model_dump(exclude_unset=True, exclude={"reason"})
+    is_admin_target = user.role == UserRole.ADMIN
+    if is_admin_target and (
+        user.id != admin.id
+        or changes.keys() - {"allowed_models", "openai_allowed_models"}
+    ):
         raise HTTPException(
             status_code=403,
             detail="Administrator limits cannot be modified",
@@ -69,11 +74,6 @@ def update_user_limits(
             status_code=404,
             detail="User limits not found",
         )
-
-    changes = request.model_dump(
-        exclude_unset=True,
-        exclude={"reason"},
-    )
 
     if not changes:
         raise HTTPException(
@@ -128,7 +128,7 @@ def update_user_limits(
     audit_log = AdminAuditLog(
         admin_id=admin.id,
         target_user_id=user_id,
-        action="quota.updated",
+        action="model_access.updated" if is_admin_target else "quota.updated",
         previous_values=previous_values,
         new_values=new_values,
         reason=request.reason,

@@ -2,7 +2,7 @@ import { action, api, card, date, el, field, form, input, muted, number, row, ta
 import { infer, usage } from "./workbench.js?v=4";
 import { experiments } from "./experiments.js";
 import { apiKeys } from "./api-keys.js?v=3";
-import { audit, historyCleanup, registry, users } from "./admin.js?v=3";
+import { audit, historyCleanup, registry, users } from "./admin.js?v=4";
 
 const view = document.querySelector("#view");
 const navigation = document.querySelector("#navigation");

@@ -50,8 +50,12 @@ export async function users(context) {
   const accounts = el("div", { class: "stack" });
   const editor = el("div", { class: "stack" });
   const reason = input("reason", "text", { maxlength: 500 });
-  context.view.append(card("Account controls", row(field("Account status", filter),
-    field("Reason for the next account action (optional)", reason))), card("Accounts", accounts), editor);
+  context.view.append(
+    card("Account controls", row(field("Account status", filter),
+      field("Reason for the next account action (optional)", reason),
+      action(context, "My model access", () => edit(context.profile, { modelAccessOnly: true })))),
+    card("Accounts", accounts), editor,
+  );
   let offset = 0;
   let revision = 0;
   filter.addEventListener("change", async () => {
@@ -106,7 +110,7 @@ export async function users(context) {
     })));
   }
 
-  async function edit(user) {
+  async function edit(user, { modelAccessOnly = false } = {}) {
     const ticket = ++editorRevision;
     const route = `/admin/users/${user.user_id}/limits`;
     const [limits, models] = await Promise.all([api(route), api("/admin/models")]);
@@ -132,11 +136,17 @@ export async function users(context) {
         return el("label", { class: "check" }, permission, el("span", {}, id, " · ", status));
       }));
     };
-    const quotaForm = form(context, "Save quotas", async (values) => {
+    const formTitle = modelAccessOnly ? "My model access" : `Quotas for ${user.email}`;
+    const saveLabel = modelAccessOnly ? "Save model access" : "Save quotas";
+    const quotaForm = form(context, saveLabel, async (values) => {
       const changes = {};
-      for (const [key] of QUOTAS) {
-        const value = Number(values.get(key));
-        if (value !== limits[key]) changes[key] = value;
+      if (!modelAccessOnly) {
+        for (const [key] of QUOTAS) {
+          const value = Number(values.get(key));
+          if (value !== limits[key]) changes[key] = value;
+        }
+        const external = values.has("external");
+        if (external !== limits.allow_external_providers) changes.allow_external_providers = external;
       }
       for (const key of ["allowed_models", "openai_allowed_models"]) {
         const valuesForKey = values.getAll(key);
@@ -144,25 +154,23 @@ export async function users(context) {
           changes[key] = valuesForKey;
         }
       }
-      const external = values.has("external");
-      if (external !== limits.allow_external_providers) changes.allow_external_providers = external;
       if (!Object.keys(changes).length) {
-        context.report("No quota changes to save.");
+        context.report(modelAccessOnly ? "No model access changes to save." : "No quota changes to save.");
         return;
       }
       const comment = values.get("reason").trim();
       await api(route, { method: "PATCH", body: { ...changes, ...(comment ? { reason: comment } : {}) } });
-      context.report(`Saved quotas for ${user.email}.`);
-      if (ticket === editorRevision) await edit(user);
-    }, el("div", { class: "form-grid" }, QUOTAS.map(([name, label]) => field(label, input(name, "number", {
+      context.report(modelAccessOnly ? "Saved your model access." : `Saved quotas for ${user.email}.`);
+      if (ticket === editorRevision) await edit(user, { modelAccessOnly });
+    }, modelAccessOnly ? null : el("div", { class: "form-grid" }, QUOTAS.map(([name, label]) => field(label, input(name, "number", {
       required: true, min: name === "max_output_tokens" ? 1 : 0,
       max: name === "max_output_tokens" ? 2048 : 2147483647, value: limits[name],
     })))),
     el("div", { class: "split" }, allowlist("local", "allowed_models", "Allowed local models"),
       allowlist("openai", "openai_allowed_models", "Allowed OpenAI models")),
-    el("label", { class: "check" }, externalAccess,
+    modelAccessOnly ? null : el("label", { class: "check" }, externalAccess,
       "Allow external providers"), field("Reason (optional)", input("reason", "text", { maxlength: 500 })));
-    const heading = el("h2", { tabindex: "-1" }, `Quotas for ${user.email}`);
+    const heading = el("h2", { tabindex: "-1" }, formTitle);
     editor.replaceChildren(el("section", { class: "card" }, heading, quotaForm));
     heading.focus();
   }
