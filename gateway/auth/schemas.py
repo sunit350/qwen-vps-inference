@@ -71,6 +71,7 @@ class UserResponse(BaseModel):
     role: str
     status: str
     created_at: datetime
+    is_demo: bool = False
 
 
 class LoginResponse(BaseModel):

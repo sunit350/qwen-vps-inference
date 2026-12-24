@@ -21,8 +21,8 @@ def hash_session_token(token: str) -> str:
     ).hexdigest()
 
 
-def generate_session_token():
-    raw_token = secrets.token_urlsafe(32)
+def generate_session_token(*, prefix: str = ""):
+    raw_token = prefix + secrets.token_urlsafe(32)
 
     token_hash = hash_session_token(raw_token)
 
