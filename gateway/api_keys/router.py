@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from database.connection import get_db
 from database.models import User
 
-from gateway.auth.dependencies import get_current_user
+from gateway.auth.demo import get_private_account
 import uuid
 
 from gateway.api_keys.service import revoke_api_key
@@ -36,7 +36,7 @@ router = APIRouter(
 def generate_key(
     request: APIKeyCreate,
     response: Response,
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_private_account),
     db: Session = Depends(get_db),
 ):
 
@@ -63,7 +63,7 @@ def generate_key(
     response_model=APIKeyListResponse,
 )
 def get_keys(
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_private_account),
     db: Session = Depends(get_db),
 ):
 
@@ -86,7 +86,7 @@ def get_keys(
 )
 def revoke_own_key(
     key_id: uuid.UUID,
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_private_account),
     db: Session = Depends(get_db),
 ):
 

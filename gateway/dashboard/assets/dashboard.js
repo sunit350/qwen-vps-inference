@@ -1,5 +1,5 @@
 import { action, api, card, date, el, field, form, input, muted, number, row, table } from "./ui.js";
-import { infer, usage } from "./workbench.js?v=4";
+import { infer, usage } from "./workbench.js?v=5";
 import { experiments } from "./experiments.js";
 import { apiKeys } from "./api-keys.js?v=3";
 import { audit, historyCleanup, registry, users } from "./admin.js?v=4";
@@ -101,7 +101,7 @@ async function show() {
   const hash = location.hash.slice(1);
   const name = Object.hasOwn(pages, hash) ? hash : "usage";
   const [heading, description, render, admin] = pages[name];
-  if (admin && profile.role !== "admin") {
+  if ((admin && profile.role !== "admin") || (profile.is_demo && ["security", "api-keys"].includes(name))) {
     location.hash = "usage";
     return;
   }
@@ -111,6 +111,7 @@ async function show() {
   navigation.replaceChildren();
   for (const [key, [label, , , restricted]] of Object.entries(pages)) {
     if (restricted && profile.role !== "admin") continue;
+    if (profile.is_demo && ["security", "api-keys"].includes(key)) continue;
     if (key === "models") navigation.append(el("p", { class: "nav-label" }, "Administration"));
     navigation.append(el("a", { href: `#${key}`, "aria-current": key === name ? "page" : null }, label));
   }
@@ -172,10 +173,24 @@ function signIn(register = false) {
   }, register ? field("Full name", input("full_name", "text", { required: true, autocomplete: "name", maxlength: 150 })) : null,
   field("Email", input("email", "email", { required: true, autocomplete: "username" })),
   field("Password", password));
+  const demo = row();
   view.replaceChildren(el("div", { class: "auth" }, card(
     register ? "Create an account" : "Account access", authForm,
+    register ? null : demo,
     row(action(context, register ? "Back to sign in" : "Request an account", () => signIn(!register), { class: "secondary" })),
   )));
+  if (!register) {
+    void api("/auth/demo").then(({ available }) => {
+      if (!available || !context.active()) return;
+      demo.append(action(context, "Try demo", async () => {
+        const session = await api("/auth/demo", { method: "POST", body: {} });
+        if (!context.active()) return;
+        profile = session.user;
+        history.replaceState(null, "", "#inference");
+        await show();
+      }, { class: "secondary" }));
+    }).catch(() => { /* Keep regular sign-in available if the demo check fails. */ });
+  }
 }
 
 window.addEventListener("hashchange", () => { if (profile) void show(); });

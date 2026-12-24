@@ -187,5 +187,5 @@ export async function infer(context) {
   }, row(field("Model", choice), field("Maximum output tokens", maxTokens), temperatureField, effortField),
   keyField, field("Message", prompt));
   context.view.append(card("Conversation", muted("This browser saves the last 12 exchanges for each model."),
-    row(clear, el("a", { href: "#api-keys" }, "Manage hosted API keys")), transcript, request));
+    row(clear, context.profile.is_demo ? null : el("a", { href: "#api-keys" }, "Manage hosted API keys")), transcript, request));
 }

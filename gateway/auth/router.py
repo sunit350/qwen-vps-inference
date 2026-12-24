@@ -52,6 +52,9 @@ from gateway.auth.dependencies import (
     get_current_session,
 )
 from gateway.auth.inference_auth import AuthContext, validate_inference_credential
+from gateway.auth.demo import (
+    DEMO_SESSION_PREFIX, demo_account_email, get_private_account, is_demo_account, reject_demo_account,
+)
 from gateway.security.login_throttle import admit_login
 router = APIRouter(
     prefix="/auth",
@@ -64,7 +67,7 @@ DUMMY_PASSWORD_HASH = hash_password(
 )
 
 
-def build_user_response(user: User) -> UserResponse:
+def build_user_response(user: User, *, demo_session: bool = False) -> UserResponse:
     return UserResponse(
         user_id=user.id,
         email=user.email,
@@ -72,6 +75,7 @@ def build_user_response(user: User) -> UserResponse:
         role=user.role.value,
         status=user.status.value,
         created_at=user.created_at,
+        is_demo=demo_session or is_demo_account(user),
     )
 
 
@@ -124,8 +128,14 @@ def login(
     if replacement_hash is not None:
         user.password_hash = replacement_hash
 
+    return create_login_session(db, response, user)
+
+
+def create_login_session(
+    db: Session, response: Response, user: User, *, demo_session: bool = False,
+) -> LoginResponse:
     raw_token, token_hash, expires_at = (
-        generate_session_token()
+        generate_session_token(prefix=DEMO_SESSION_PREFIX if demo_session else "")
     )
 
     session = UserSession(
@@ -146,9 +156,37 @@ def login(
 
     return LoginResponse(
         message="Login successful",
-        user=build_user_response(user),
+        user=build_user_response(user, demo_session=demo_session),
         expires_at=expires_at,
     )
+
+
+def active_demo_account(db: Session, *, lock: bool = False) -> User | None:
+    email = demo_account_email()
+    if not email:
+        return None
+    query = select(User).where(
+        User.email == email, User.role == UserRole.USER, User.status == UserStatus.ACTIVE,
+    )
+    return db.scalar(query.with_for_update(key_share=True) if lock else query)
+
+
+@router.get("/demo")
+def demo_availability(response: Response, db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    return {"available": active_demo_account(db) is not None}
+
+
+@router.post("/demo", response_model=LoginResponse)
+def demo_login(request: Request, response: Response, db: Session = Depends(get_db)):
+    if not demo_account_email():
+        raise HTTPException(404, "Demo is unavailable")
+    admit_login(request.client.host if request.client else "unknown", "public-demo")
+    user = active_demo_account(db, lock=True)
+    if user is None:
+        raise HTTPException(404, "Demo is unavailable")
+    response.headers["Cache-Control"] = "no-store"
+    return create_login_session(db, response, user, demo_session=True)
 
 
 @router.post("/change-password", response_model=MessageResponse)
@@ -160,6 +198,7 @@ def change_password(
     current: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    reject_demo_account(current, http_request)
     auth = AuthContext(user_id=current.id, session_id=session.id)
     email, original_hash = current.email, current.password_hash
     db.rollback()
@@ -188,9 +227,10 @@ def change_password(
     response_model=UserResponse,
 )
 def get_my_profile(
+    request: Request,
     user: User = Depends(get_current_user),
 ):
-    return build_user_response(user)
+    return build_user_response(user, demo_session=is_demo_account(user, request))
 @router.post(
     "/logout",
     response_model=MessageResponse,
@@ -219,7 +259,7 @@ def logout(
 )
 def logout_all(
     response: Response,
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_private_account),
     db: Session = Depends(get_db),
 ):
     db.execute(

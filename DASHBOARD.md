@@ -15,3 +15,16 @@ Open `/dashboard` on your gateway origin. The dashboard uses the existing gatewa
 - **Audit log** pages through account, quota, key revocation, and registry events. Model entries show provider and model ID. Registry sync entries record the size of the discovered inventory.
 
 The interface is bundled with the FastAPI image. Its JavaScript and CSS are served from the same origin. The gateway API enforces session ownership and administrator permissions.
+
+## Public demo sign-in
+
+Set `DEMO_ACCOUNT_EMAIL` in the Compose environment to the email address of an
+existing, approved regular user to enable **Try demo** on the dashboard login page.
+Leave it unset to hide the button and disable new public sign-ins. Keep this
+account dedicated to demo use. All visitors share its model access and quota,
+which administrators can change under **Users and quotas**. Suspending the account
+also ends access for existing demo sessions.
+
+The button signs visitors in without publishing the account password. Demo
+sessions can sign out individually. Password changes, signing out all sessions,
+and listing, creating, or revoking personal API keys are blocked.
